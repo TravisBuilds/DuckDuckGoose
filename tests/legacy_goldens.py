@@ -5,8 +5,9 @@ library characters, reviewer headcount rows) through the public entry points the
 returns JSON-safe outputs: lint and playbook messages, ``shot_meta`` keys in order, headcount
 rosters and the answers built from legacy reviewer rows, character sheet prompts, judge prompts and
 cache keys. ``tests/fixtures/legacy_golden/<surface>.json`` holds the values recorded on the code
-before the show profile (main 76d22d1 + PR 56): an episode without ``show.json`` goes through the
-legacy adapter and must get exactly these outputs (tests/test_show_profile_legacy_adapter.py).
+before the show profile (main 76d22d1 + PR 56; ``judge_prompts.json`` on PR 59's head bfd465a, whose
+counter labels each figure and sheet ``id (name)``): an episode without ``show.json`` goes through
+the legacy adapter and must get exactly these outputs (tests/test_show_profile_legacy_adapter.py).
 
 Record (only on that code, never to make a failing comparison pass):
 ``python -m tests.legacy_goldens``. Synthetic text only, no network, no spend.

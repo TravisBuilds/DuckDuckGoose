@@ -647,8 +647,9 @@ async def test_the_counters_request_names_the_shows_people_in_their_own_words(ju
         assert res["status"] == "PASS", res
     two, bell = fake.calls
     for entry in metas["S02"]["cast"]:
-        assert f"- {entry['character']}: {entry['clause']}" in two["text"]
-    assert "Reference images after the frames, in order: Candidate Grey, Candidate Blue." in two["text"]
+        assert f"- {entry['character']} ({entry['name']}): {entry['clause']}" in two["text"]
+    assert ("Reference images after the frames, in order: "
+            "candidate-grey (Candidate Grey), candidate-blue (Candidate Blue).") in two["text"]
     assert "Not figures (props and the setting): Desk bell: a small brass desk bell on a round black base." \
         in bell["text"]
     assert two["system"] == bell["system"] == vision_counter.SYSTEM, "no style note: the instructions as before"

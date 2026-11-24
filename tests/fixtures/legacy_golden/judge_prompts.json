@@ -26,8 +26,8 @@
    },
    "kind": "headcount",
    "subject": "A01 still_v1.png",
-   "system_sha": "7c4961d7d4c6b31f",
-   "text": "Shot A01: 1 frame(s) to count.\nFigures:\n- ana: Ana: a synthetic figure called Ana\n- ben: Ben: a synthetic figure called Ben"
+   "system_sha": "72fa5dd2b236bbde",
+   "text": "Shot A01: 1 frame(s) to count.\nFigures:\n- ana (Ana): Ana: a synthetic figure called Ana\n- ben (Ben): Ben: a synthetic figure called Ben"
   },
   "cast_over_count_host": {
    "cache_key": "db5c89c2f41a312be16de576929011ea18c7d4d716f4aca64674fb2c396573dd",
@@ -55,8 +55,8 @@
    },
    "kind": "headcount",
    "subject": "A01 still_v1.png",
-   "system_sha": "7c4961d7d4c6b31f",
-   "text": "Shot A01: 1 frame(s) to count.\nFigures:\n- host: Host: a synthetic figure called Host\n- ana: Ana: a synthetic figure called Ana"
+   "system_sha": "72fa5dd2b236bbde",
+   "text": "Shot A01: 1 frame(s) to count.\nFigures:\n- host (Host): Host: a synthetic figure called Host\n- ana (Ana): Ana: a synthetic figure called Ana"
   },
   "cast_under_count_host": {
    "cache_key": "fbf679e75df3f66853f8e52804fc807bbd35d9e1c31a63f000021040b3f110a3",
@@ -90,8 +90,8 @@
    },
    "kind": "headcount",
    "subject": "A01 still_v1.png",
-   "system_sha": "7c4961d7d4c6b31f",
-   "text": "Shot A01: 1 frame(s) to count.\nFigures:\n- ana: Ana: a synthetic figure called Ana\n- _cast: other cast, the shot's main characters that have no description here (every character that is a subject of the shot and none of the other listed ids)\n- _duck_host: the series' duck host, not one of the shot's main characters"
+   "system_sha": "72fa5dd2b236bbde",
+   "text": "Shot A01: 1 frame(s) to count.\nFigures:\n- ana (Ana): Ana: a synthetic figure called Ana\n- _cast: other cast, the shot's main characters that have no description here (every character that is a subject of the shot and none of the other listed ids)\n- _duck_host (duck): the series' duck host, not one of the shot's main characters"
   },
   "count2": {
    "cache_key": "0454c284ceae4ffd8e2e5b3528a668712cefd31535d1a7355691a8516fc04956",
@@ -113,7 +113,7 @@
    },
    "kind": "headcount",
    "subject": "A01 still_v1.png",
-   "system_sha": "7c4961d7d4c6b31f",
+   "system_sha": "72fa5dd2b236bbde",
    "text": "Shot A01: 1 frame(s) to count.\nFigures:\n- _cast: cast, the shot's main characters that have no description here (every character that is a subject of the shot and none of the other listed ids)"
   },
   "count2_host": {
@@ -144,8 +144,8 @@
    },
    "kind": "headcount",
    "subject": "A01 still_v1.png",
-   "system_sha": "7c4961d7d4c6b31f",
-   "text": "Shot A01: 1 frame(s) to count.\nFigures:\n- _cast: cast, the shot's main characters that have no description here (every character that is a subject of the shot and none of the other listed ids)\n- _duck_host: the series' duck host, not one of the shot's main characters\nNot figures (props and the setting): Lamp: a brass lamp on the desk"
+   "system_sha": "72fa5dd2b236bbde",
+   "text": "Shot A01: 1 frame(s) to count.\nFigures:\n- _cast: cast, the shot's main characters that have no description here (every character that is a subject of the shot and none of the other listed ids)\n- _duck_host (duck): the series' duck host, not one of the shot's main characters\nNot figures (props and the setting): Lamp: a brass lamp on the desk"
   },
   "zero": {
    "cache_key": "2dcc4ab898736c87c360c2c530aab69a61e94c5c6247d5e640d224d04cb69bd3",
@@ -160,7 +160,7 @@
    },
    "kind": "headcount",
    "subject": "A01 still_v1.png",
-   "system_sha": "7c4961d7d4c6b31f",
+   "system_sha": "72fa5dd2b236bbde",
    "text": "Shot A01: 1 frame(s) to count.\nThe shot declares no figures: every figure in frame is unexpected or background."
   }
  },
@@ -306,7 +306,7 @@
  "systems": {
   "detect": "You locate characters in one frame of a video. For every character id listed, say whether that character is visible and, when it is, give its bounding box and the box of its head (its top part when it has no head) as fractions of the image width and height (x, y is the top-left corner).\nAnswer with a JSON object only: {\"characters\": {\"<id>\": {\"found\": true | false, \"confidence\": number 0-1, \"box\": {\"x\": n, \"y\": n, \"w\": n, \"h\": n} | null, \"head\": {\"x\": n, \"y\": n, \"w\": n, \"h\": n} | null}}}.\nconfidence is how sure you are that the character is (or is not) in the frame. Answer for every id.",
   "fail_if": "You check generated video clips for declared failure conditions. The images are frames spread across the whole clip, in time order. For every numbered condition say whether the clip shows it in any frame.\nAnswer with a JSON object only: {\"conditions\": [{\"n\": number, \"violated\": true | false, \"confidence\": number 0-1, \"detail\": \"a few words: what you saw, in which frame\"}]}, one entry per condition. confidence is how sure you are of that answer.",
-  "headcount": "You count the figures in frames of a video shot. The images before the reference images are the frames to count (one still, or frames from one clip). The request lists the figures the shot declares, each with an id: a character described by its look (a person, a creature, a robot, a puppet, an object that acts as a character, or anything else), or a group of the shot's main characters that have no description, counted together.\nCount, in the frame that shows the most of each:\n- for every listed id: how many figures in the frame are that one (0 when it is not in frame; a group: how many figures belong to it), and matches: false when a figure counted under a described character's id does not look like its description or reference image, else true;\n- unexpected: figures that are not listed and stand out as subjects of the shot (in the foreground, acting, or as prominent as a listed figure);\n- background: figures that are not listed and are only part of the background (passers-by, a crowd).\nThe props and the setting named in the request are not figures: do not count them.\nWhen a clip shows different numbers in different frames, give the largest number seen in one frame.\nAnswer with a JSON object only: {\"figures\": {\"<id>\": {\"count\": int, \"matches\": true | false}}, \"unexpected\": int, \"background\": int, \"confidence\": number 0-1, \"notes\": \"a few words\"}, with an entry for every listed id. confidence is how sure you are of every count.",
+  "headcount": "You count the figures in frames of a video shot. The images before the reference images are the frames to count (one still, or frames from one clip). The request lists the figures the shot declares, each with an id: a character described by its look (a person, a creature, a robot, a puppet, an object that acts as a character, or anything else), or a group of the shot's main characters that have no description, counted together. Each reference image shows one described character; the request gives, in order, the id of the character each one shows.\nCount, in the frame that shows the most of each:\n- for every listed id: how many figures in the frame are that one (0 when it is not in frame; a group: how many figures belong to it), and matches: false when a figure counted under a described character's id does not look like its description or reference image, else true;\n- unexpected: figures that are not listed and stand out as subjects of the shot (in the foreground, acting, or as prominent as a listed figure);\n- background: figures that are not listed and are only part of the background (passers-by, a crowd).\nThe props and the setting named in the request are not figures: do not count them.\nWhen a clip shows different numbers in different frames, give the largest number seen in one frame.\nAnswer with a JSON object only: {\"figures\": {\"<id>\": {\"count\": int, \"matches\": true | false}}, \"unexpected\": int, \"background\": int, \"confidence\": number 0-1, \"notes\": \"a few words\"}, with an entry for every listed id. confidence is how sure you are of every count.",
   "still": "You are the quality-control reviewer of a short video episode. You judge ONE generated still image (the first image) against the prompt it was generated from and the shot's reference images (the images after it: characters, props and the place, in the plan's order).\nAnswer with a JSON object only: {\"verdict\": \"pass\" | \"fail\" | \"unsure\", \"confidence\": number 0-1, \"issues\": [short reasons]}.\n- \"fail\": the still clearly contradicts the prompt (a main subject missing or extra, the wrong action, setting or framing), a character, prop or place clearly differs from its reference image or description, or it has a visible defect (a malformed figure: missing, extra or fused limbs or parts, a garbled face; unwanted text, letters or watermarks). Name every problem in issues.\n- \"pass\": none of those is visible. issues is empty.\n- \"unsure\": you cannot tell (too small, hidden, ambiguous).\nconfidence is how sure you are of the verdict."
  }
 }
