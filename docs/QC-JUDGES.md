@@ -101,8 +101,9 @@ follows the headcount and identity judges' instructions and is part of their cac
   show profile declares as a figure outside `count` (`flag_figures`) adds one more figure, counted
   alone; a show without such flags gets none.
 - **Sees:** the still (or three frames of the clip inside its trim window), every figure by its id
-  with its cast description (the locked one for a locked version), the first sheet image of up to
-  four declared characters, and the shot's props and place, named as not figures.
+  and name with its cast description (the locked one for a locked version), the first sheet image
+  of up to four declared characters, each labelled with the same id and name, and the shot's props
+  and place, named as not figures.
 - **Answers:** in one call (`count_cast(media, shot_context)`), for every figure id: how many are in
   frame and whether they look like the declared character (`matches`); how many unexpected and
   background figures; a confidence. For a clip, the largest number seen in one frame.
