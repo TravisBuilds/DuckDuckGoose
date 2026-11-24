@@ -428,7 +428,7 @@ def headcount(root: Path, mp: pytest.MonkeyPatch) -> dict:
         expected_cast,
         legacy_row_answer,
     )
-    from hfvg.qc.g2_headcount import _row, reviewer_answer
+    from hfvg.qc.g2_headcount import headcount_row, reviewer_answer
     from hfvg.qc.headcount import FakeCastCounter, check_headcount, shot_roster
 
     def figures(roster) -> Any:
@@ -466,7 +466,7 @@ def headcount(root: Path, mp: pytest.MonkeyPatch) -> dict:
                          "bad_duck": {"cast": 2, "duck": -1}, "bad_figure": {"figures": {"../x": 1}},
                          "missing_cast": {"duck": 1}}.items():
         try:
-            rows[name] = _row(counts)
+            rows[name] = headcount_row(counts)
         except ValueError as e:
             rows[name] = f"ValueError: {e}"
     return {"rosters": rosters, "legacy_row_answer": _dedupe(legacy), "reviewer_answer": _dedupe(reviewer),
