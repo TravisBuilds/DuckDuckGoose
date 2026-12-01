@@ -13,6 +13,7 @@ import pytest
 
 from hfvg import cast_plan, cast_sheets, cast_store, prop_store, show_profile
 from hfvg.cast_prompt import parse_cast_request, worn_clause
+from hfvg.plan_resync import plan_resync
 from tests.cast_helpers import (
     complete_sheet,
     image_bytes,
@@ -398,6 +399,40 @@ def test_a_shot_names_a_locked_place_and_the_outfit_a_character_wears(monkeypatc
     shown = report["shots"]["A01"]["props"]
     assert [(p["slug"], p.get("wearer")) for p in shown] == [("harbour", None), ("gala-suit", "pip")]
     assert shown[0]["images"][0] == place_sheet["master"]["image_id"]
+
+
+def test_a_g2_resync_takes_new_place_and_outfit_pictures_but_not_new_words(monkeypatch):
+    """A running episode's resync at G2 (hfvg.plan_resync; patch g2-resync-cast-sheet-refs-v1 in the workflow)
+    takes the replaced sheet pictures of a locked place or outfit as it takes a character's. A place's or
+    outfit's revised words change the shot's planned clauses (shot_meta.props), which needs a new G1 plan."""
+    monkeypatch.setattr(cast_plan, "still_ref_cap", lambda: 14)
+    pip = new_character(LIB, "Pip")
+    upload(pip, seed=11)
+    place, suit = _place(), _outfit(wearer_id=pip["character_id"])
+    _locked(place, PLACE_VIEWS, seed=800)
+    _locked(suit, OUTFIT_VIEWS, seed=900)
+    shot = {"cast": parse_cast_request([{"character": "pip", "outfit": "gala-suit"}], "A01"), "place": "harbour"}
+    before, _ = _plan(shot)
+    for asset, views, seed in ((place, PLACE_VIEWS, 1000), (suit, OUTFIT_VIEWS, 1100)):
+        cid = asset["character_id"]
+        cast_store.reopen_sheets(cid, 1, reason="replace the pictures", actor="admin")
+        _sheet(asset, views, seed=seed, attempt=2)
+        cast_store.relock_sheets(cid, 1, reason="new sheet", actor="admin", episode_id=EP)
+    after, _ = _plan(shot)
+    assert after["shot_meta"] == before["shot_meta"] and after["ref_keys"] != before["ref_keys"]
+    taken = plan_resync([before], [after], cast_revisions=True, sheet_ref_revisions=True)
+    assert taken["problems"] == []
+    assert set(taken["changes"]["A01"]) == {"ref_keys", "refs", "missing_refs"}
+    moved = taken["sheet_ref_revisions"]["A01"]
+    assert len(moved["added"]) == len(moved["removed"]) == 2 + len(PLACE_VIEWS) + len(OUTFIT_VIEWS)
+    assert taken["cast_revisions"] == {}
+
+    cast_store.revise_locked_version(place["character_id"], 1, description="a granite quay at dusk",
+                                     reason="new words", actor="admin")
+    reworded, _ = _plan(shot)
+    assert reworded["ref_keys"] == after["ref_keys"]
+    refused = plan_resync([after], [reworded], cast_revisions=True, sheet_ref_revisions=True)
+    assert refused["problems"] == ["A01: shot_meta changed (structural; needs a new G1 plan)"]
 
 
 def test_ref_priority_when_the_pictures_do_not_fit(monkeypatch):
