@@ -5377,7 +5377,7 @@ test_mutation 788 "reviewer headcount: a declared figure left out is refused whe
 test_mutation 789 "reviewer headcount: the API checks the ids against the still's plan" \
     "api/main.py" \
     "tests/test_g2_headcount.py::test_api_refuses_a_figure_id_the_still_does_not_declare_when_it_is_recorded" \
-    sed -i 's/^            check_declared(row\["figures"\], shot_meta, f"{shot_id} v{request\.version}")$/            pass  # MUTATED/'
+    sed -i 's/^            check_declared(row\["figures"\], shot_meta, f"{shot_id} v{request\.version}", flag_figures)$/            pass  # MUTATED/'
 
 # 790: a recompose still's count is checked against that recompose's plan, never another version's
 test_mutation 790 "reviewer headcount: a count is checked against its own still's plan" \
@@ -5396,6 +5396,18 @@ test_mutation 792 "judge budget: a fixed line keeps its cap" \
     "hfvg/qc/judges.py" \
     "tests/test_qc_any_show.py::test_a_fixed_line_smaller_than_the_shot_plan_needs_is_kept_and_logged" \
     sed -i 's/^    return fixed$/    return max(fixed, sized)  # MUTATED/'
+
+# 793: the figures a reviewer count must name include those of the episode's show, not the first series'
+test_mutation 793 "reviewer headcount: the record-time check uses the episode's show profile" \
+    "api/main.py" \
+    "tests/test_g2_headcount.py::test_api_checks_a_count_against_the_figures_the_episodes_show_adds" \
+    sed -i 's/^        flag_figures = await _still_flag_figures(episode_id, shot_id, request\.version)$/        flag_figures = None  # MUTATED/'
+
+# 794: a show.json that does not load records no per-figure count (fails closed)
+test_mutation 794 "reviewer headcount: an unreadable show profile records nothing" \
+    "api/main.py" \
+    "tests/test_g2_headcount.py::test_api_checks_a_count_against_the_figures_the_episodes_show_adds" \
+    sed -i 's/^        raise HTTPException(status_code=409, detail=unreadable)$/        return ()  # MUTATED/'
 
 # Print final summary (no `set -e` exit here: the results file and the clean-tree check must run)
 if print_summary; then exit_code=0; else exit_code=1; fi

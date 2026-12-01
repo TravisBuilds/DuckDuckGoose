@@ -4161,8 +4161,8 @@ async def _still_flag_figures(episode_id: str, shot_id: str, version: int):
     try:
         return await asyncio.to_thread(show_flag_figures, episode_id)
     except ShowProfileError as e:
-        raise HTTPException(status_code=409, detail=f"the figures of {shot_id} v{version} cannot be read "
-                            f"(fails closed): {e}")
+        unreadable = f"the figures of {shot_id} v{version} cannot be read (fails closed): {e}"
+        raise HTTPException(status_code=409, detail=unreadable)
 
 
 class HeadcountRequest(BaseModel):

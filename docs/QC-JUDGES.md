@@ -340,5 +340,5 @@ any edit:
   budget for N locked characters; `tests/test_show_profile_all_human.py` runs the headcount, the
   identity judge, the style note and the budget for an all-human show with its own profile, and
   checks that no request names a kind of creature; `tests/test_qc_duck_identity.py` keeps the
-  compatibility shim working. Red-green mutations M-730 to M-758 and M-764 to M-792 cover the
+  compatibility shim working. Red-green mutations M-730 to M-758 and M-764 to M-794 cover the
   fail-closed rules.

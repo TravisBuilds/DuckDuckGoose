@@ -437,6 +437,6 @@ async def test_api_checks_a_count_against_the_figures_the_episodes_show_adds(api
     assert stored["figures"] == {"_cast": 2, "_mascot": 1}
 
     show.write_text("{not json")
-    r = await client.post(url, json={"version": 2, "figures": {"_cast": 2, "_mascot": 0}})
+    r = await client.post(url, json={"version": 2, "figures": {"_cast": 2}})
     assert r.status_code == 409 and "cannot be read (fails closed)" in r.json()["detail"], r.text
     assert load_headcounts("ep42", eps)["V12"]["2"] == stored

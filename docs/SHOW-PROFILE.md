@@ -124,10 +124,11 @@ What the adapter keeps for stored data and older clients, in `hfvg/compat/`:
 
 The reviewer headcount API (`POST /api/episodes/{id}/shots/{shot}/headcount`) takes per-figure
 counts, or the older `cast` + `flag_counts` + `other` form; `duck` is accepted for `flag_counts` (the
-same value; both with different values are refused). Stored rows keep the shape they had, so a
-rollback reads them. The assembly QC result
-still carries `animal_results` next to `headcount_results` (deprecated mirror for recorded workflow
-histories).
+same value; both with different values are refused). A per-figure count must name exactly the
+figures the still's plan declares, the figures the episode's `flag_figures` add included; a
+`show.json` that does not load records nothing (409). Stored rows keep the shape they had, so a
+rollback reads them. The assembly QC result still carries `animal_results` next to
+`headcount_results` (deprecated mirror for recorded workflow histories).
 
 ## Real people
 
