@@ -66,6 +66,10 @@ PATH_WRITES = [
     ("POST", "/api/episodes/{ep}/cast/{character_id}/versions/{version}/sheet/pick"),
     ("POST", "/api/episodes/{ep}/cast/{character_id}/versions/{version}/sheet/reject"),
     ("POST", "/api/episodes/{ep}/cast/{character_id}/versions/{version}/approve"),
+    # places and outfits of the cast library (api/cast_routes.py): the same rules as its characters
+    ("POST", "/api/episodes/{ep}/references/{kind}"),
+    ("POST", "/api/episodes/{ep}/references/{kind}/with-picture"),
+    ("POST", "/api/episodes/{ep}/references/{kind}/{character_id}"),
     # props and places library (api/prop_routes.py): a series library also needs the series' owner
     ("POST", "/api/episodes/{ep}/props"),
     ("POST", "/api/episodes/{ep}/props/with-photo"),
@@ -229,7 +233,7 @@ def _draft(api_main) -> dict:
 def _write(client, method: str, path: str, ep: str, draft: dict | None = None):
     """A request to a write route with a body good enough to get past validation."""
     url = path.format(ep=ep, shot_id="A01", character_id="ch_000000000000", version=1, image_id="ci_000000000000",
-                      prop_id="pr_000000000000")
+                      prop_id="pr_000000000000", kind="place")
     if path == "/api/episodes/upload":
         return client.post(url, data={"episode_id": ep}, files={
             "beatmap_file": ("BEATMAP.md", io.BytesIO(draft["beatmap"].encode()), "text/markdown")})
