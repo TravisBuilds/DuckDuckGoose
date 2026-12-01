@@ -3,7 +3,8 @@
 Currency: **integer micro-dollars** (``usd_micros``; 1 USD = 1_000_000). No floats anywhere in the
 ledger: caps, stops, reserves, commits, releases and the per-job table are all ``int``.
 
-Defaults (override with env, see ``get_budget_settings``):
+Defaults (override with env, see ``get_budget_settings``; one episode can have its own episode cap,
+stop percent, round cap, retry limits and line caps, see ``hfvg.episode_limits``):
 - Episode cap 60.00 USD (60_000_000), stop at 80% (48_000_000, integer arithmetic): over the cap a
   reserve raises; past the stop it returns False. Each line also has its own cap and 80% stop.
 - GC.01 headroom 5.00 USD: a new paid job is refused when
@@ -21,7 +22,7 @@ credit, from HARNESS-GATES.json `usd.basis`). Credits are never a cap currency a
 """
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_CEILING
 from typing import Any
@@ -29,6 +30,17 @@ from typing import Any
 import aiosqlite
 
 from hfvg.config import config
+from hfvg.episode_limits import (
+    SETTINGS as LIMIT_SETTINGS,
+    EpisodeLimits,
+    EpisodeLimitsError,
+    apply_limit_changes,
+    ensure_tables as ensure_episode_limit_tables,
+    read_episode_limits,
+    read_limit_changes,
+    read_limit_info,
+    write_episode_limits,
+)
 from hfvg.gates import load_policy
 from hfvg.pricing import MICROS_PER_USD, micros_to_usd_str, usd_to_micros
 
@@ -40,6 +52,8 @@ DEFAULT_REVISION_RESERVE_USD = "10.00"
 # G-BUD-1: per-review-round caps (80% stop) and max paid retries per shot per round
 DEFAULT_ROUND_CAP_USD = "10.00"
 DEFAULT_MAX_PAID_RETRIES_PER_SHOT_PER_ROUND = 1
+# Still retries per shot (retry_shot; the worker's validator reads MAX_SHOT_RETRIES from hfvg.config)
+DEFAULT_MAX_SHOT_RETRIES = 1
 
 # Review rounds (one per human review gate that can trigger paid redo work)
 ROUND_G2_STILLS = "G2_STILLS"   # still retries while parked at G2 (retry_shot / retry_end_still)
@@ -91,14 +105,15 @@ ELEVENLABS_CREDIT_USD_MICROS = 200
 JOB_TERMINAL_STATUSES = ("committed", "released")
 
 
-def effective_line_caps_usd_micros(policy, episode_id: str) -> dict[str, int]:
+def effective_line_caps_usd_micros(policy, episode_id: str,
+                                   limits: EpisodeLimits | None = None) -> dict[str, int]:
     """The Higgsfield line caps init_episode_budget will create for ``episode_id`` (usd_micros).
 
-    Policy lines win (USD caps from ``budgets.usd.<ep>_lines_app_usd`` when present, else the
-    app-credit value converted); the standard lines the policy omits fall back to
-    DEFAULT_LINE_CAPS_USD_MICROS. Preflight checks THESE against the episode cap/stop, not the
-    defaults alone (Ep11: a $40 cap with policy caps was refused because the unused $44 defaults
-    exceeded it)."""
+    The episode's own line caps (``limits``, hfvg.episode_limits) win; then policy lines (USD caps
+    from ``budgets.usd.<ep>_lines_app_usd`` when present, else the app-credit value converted); the
+    standard lines neither names fall back to DEFAULT_LINE_CAPS_USD_MICROS. Preflight checks THESE
+    against the episode cap/stop, not the defaults alone (Ep11: a $40 cap with policy caps was
+    refused because the unused $44 defaults exceeded it)."""
     policy_lines = policy.get_higgsfield_budget(episode_id).get("lines", {}) if policy else {}
     usd_caps = policy.get_usd_line_caps(episode_id) if policy else {}
 
@@ -112,6 +127,8 @@ def effective_line_caps_usd_micros(policy, episode_id: str) -> dict[str, int]:
     for name, credits in policy_lines.items():
         if name not in caps:
             caps[name] = _cap(name, credits)
+    if limits is not None:
+        caps.update(limits.line_caps_usd_micros)
     return caps
 
 
@@ -123,6 +140,7 @@ class BudgetSettings:
     revision_reserve_usd_micros: int
     round_cap_usd_micros: int = 10_000_000
     max_paid_retries_per_shot_per_round: int = DEFAULT_MAX_PAID_RETRIES_PER_SHOT_PER_ROUND
+    max_shot_retries: int = DEFAULT_MAX_SHOT_RETRIES
 
     @property
     def episode_stop_usd_micros(self) -> int:
@@ -138,7 +156,8 @@ class RoundBudgetError(ValueError):
 
 
 def get_budget_settings() -> BudgetSettings:
-    """Read budget settings (env at call time so tests/ops can change them)."""
+    """Read the server-wide budget settings (env at call time so tests/ops can change them). They
+    are every episode's defaults; ``BudgetLedger.episode_settings`` applies an episode's own limits."""
     return BudgetSettings(
         episode_cap_usd_micros=usd_to_micros(os.getenv("EPISODE_CAP_USD", DEFAULT_EPISODE_CAP_USD)),
         stop_percent=int(os.getenv("EPISODE_STOP_PERCENT", str(DEFAULT_STOP_PERCENT))),
@@ -149,7 +168,18 @@ def get_budget_settings() -> BudgetSettings:
         round_cap_usd_micros=usd_to_micros(os.getenv("ROUND_CAP_USD", DEFAULT_ROUND_CAP_USD)),
         max_paid_retries_per_shot_per_round=int(os.getenv(
             "MAX_PAID_RETRIES_PER_SHOT_PER_ROUND", str(DEFAULT_MAX_PAID_RETRIES_PER_SHOT_PER_ROUND))),
+        max_shot_retries=int(os.getenv("MAX_SHOT_RETRIES", str(DEFAULT_MAX_SHOT_RETRIES))),
     )
+
+
+def with_episode_limits(settings: BudgetSettings, limits: EpisodeLimits | None) -> BudgetSettings:
+    """``settings`` with every limit the episode set for itself (the headroom and the revision
+    reserve stay server-wide)."""
+    if limits is None:
+        return settings
+    own = {attr: getattr(limits, attr) for attr, _kind in LIMIT_SETTINGS.values()
+           if getattr(limits, attr) is not None}
+    return replace(settings, **own)
 
 
 def compute_stop_usd_micros(cap_usd_micros: int, stop_percent: int = DEFAULT_STOP_PERCENT) -> int:
@@ -375,6 +405,7 @@ class BudgetLedger:
             await ensure_cost_schema(db)
             await ensure_alert_columns(db)
             await backfill_job_costs(db)
+            await ensure_episode_limit_tables(db)
 
             await db.commit()
 
@@ -396,15 +427,127 @@ class BudgetLedger:
         # The revision reserve is a hard reserve: usable up to its cap (stop == cap)
         await self._insert_line(db, episode_id, "higgsfield", REVISION_LINE, cap, cap)
 
-    def effective_line_caps_usd_micros(self, episode_id: str) -> dict[str, int]:
+    # ------------------------------------------------------------------ per-episode limits
+
+    @staticmethod
+    async def _limits_in(db, episode_id: str) -> tuple[EpisodeLimits | None, BudgetSettings]:
+        """The episode's own limits and the settings it runs under, read in the caller's transaction."""
+        limits = await read_episode_limits(db, episode_id)
+        return limits, with_episode_limits(get_budget_settings(), limits)
+
+    async def episode_settings(self, episode_id: str) -> BudgetSettings:
+        """The budget settings that apply to this episode: its own limits over the env defaults."""
+        async with aiosqlite.connect(self.db_path, uri=True) as db:
+            return (await self._limits_in(db, episode_id))[1]
+
+    async def episode_limits(self, episode_id: str) -> EpisodeLimits | None:
+        """The limits this episode set for itself (None: it follows the server defaults)."""
+        async with aiosqlite.connect(self.db_path, uri=True) as db:
+            return await read_episode_limits(db, episode_id)
+
+    def _line_cap_sources(self, episode_id: str, limits: EpisodeLimits | None) -> dict[str, dict[str, Any]]:
+        default_caps = effective_line_caps_usd_micros(self.policy, episode_id)
+        policy_lines = set(self.policy.get_higgsfield_budget(episode_id).get("lines", {}))
+        own = (limits.line_caps_usd_micros if limits else {})
+        out = {}
+        for line, cap in self.effective_line_caps_usd_micros(episode_id, limits).items():
+            source = "episode" if line in own else ("policy" if line in policy_lines else "default")
+            out[line] = {"value": micros_to_usd_str(cap), "usd_micros": cap, "source": source}
+            if line in default_caps:
+                out[line]["without_episode_setting"] = micros_to_usd_str(default_caps[line])
+        return out
+
+    def _describe_limits(self, episode_id: str, limits: EpisodeLimits | None) -> dict[str, Any]:
+        server = get_budget_settings()
+        settings = with_episode_limits(server, limits)
+        described = {}
+        for name, (attr, kind) in LIMIT_SETTINGS.items():
+            value, default = getattr(settings, attr), getattr(server, attr)
+            own = limits is not None and getattr(limits, attr) is not None
+            if kind == "usd":
+                value, default = micros_to_usd_str(value), micros_to_usd_str(default)
+            described[name] = {"value": value, "source": "episode" if own else "server", "server_default": default}
+        line_caps = self._line_cap_sources(episode_id, limits)
+        return {
+            "limits": described,
+            "episode_stop_usd": micros_to_usd_str(settings.episode_stop_usd_micros),
+            "round_stop_usd": micros_to_usd_str(settings.round_stop_usd_micros),
+            "line_caps_usd": line_caps,
+            "line_caps_total_usd": micros_to_usd_str(sum(c["usd_micros"] for c in line_caps.values())),
+            "episode_setting": limits.public() if limits else None,
+        }
+
+    async def get_episode_limits(self, episode_id: str, *, history: bool = False) -> dict[str, Any]:
+        """Every limit this episode runs under, with where it comes from: ``episode`` (its own
+        setting) or ``server`` (the env default); line caps: ``episode``, ``policy`` or ``default``."""
+        await self.init_db()
+        async with aiosqlite.connect(self.db_path, uri=True) as db:
+            limits = await read_episode_limits(db, episode_id)
+            info = await read_limit_info(db, episode_id)
+            changes = await read_limit_changes(db, episode_id) if history else None
+        out = {"episode_id": episode_id, **self._describe_limits(episode_id, limits)}
+        if info:
+            out["episode_setting_info"] = info
+        if changes is not None:
+            out["changes"] = changes
+        return out
+
+    async def set_episode_limits(self, episode_id: str, *, set_limits: dict[str, Any] | None = None,
+                                 clear: list[str] | tuple[str, ...] = (), reason: str, set_by: str,
+                                 dry_run: bool = False) -> dict[str, Any]:
+        """Give an episode its own limits (``set_limits``) or put some back on the default (``clear``).
+
+        In one transaction: the new limits are validated, the episode's existing Higgsfield lines are
+        moved to the caps and stops they give (sync_episode_lines rules, strict: never below what a
+        line holds, line caps never above the episode stop in total; an episode with no lines yet is
+        only checked), and the setting and its before/after are stored. Raises EpisodeLimitsError
+        (bad setting) or ValueError (the lines refuse); nothing is written then. ``dry_run`` reports
+        without writing."""
+        reason = (reason or "").strip()
+        if len(reason) < 3:
+            raise EpisodeLimitsError("a reason is required (who approved the limits and why)")
+        await self.init_db()
+        async with aiosqlite.connect(self.db_path, uri=True) as db:
+            await db.execute("BEGIN IMMEDIATE")
+            try:
+                before = await read_episode_limits(db, episode_id)
+                after = apply_limit_changes(before, set_limits, clear, reserved_lines=(REVISION_LINE,))
+                settings = with_episode_limits(get_budget_settings(), after)
+                async with db.execute("SELECT COUNT(*) FROM budget_lines WHERE episode_id = ?", (episode_id,)) as cur:
+                    has_lines = (await cur.fetchone())[0] > 0
+                targets = self.target_line_caps_and_stops(episode_id, after, settings)
+                self._check_line_total(targets, settings)
+                lines = {"changed": [], "skipped": [], "unchanged": []}
+                if has_lines:
+                    lines = await self._apply_line_targets(
+                        db, episode_id, targets, reason=f"episode limits: {reason}", strict=True, dry_run=dry_run)
+                changed = (before or EpisodeLimits()) != after
+                if not dry_run and changed:
+                    await write_episode_limits(db, episode_id, before, after, reason=reason, set_by=set_by)
+                if dry_run:
+                    await db.rollback()
+                else:
+                    await db.commit()
+            except BaseException:
+                await db.rollback()
+                raise
+        return {"episode_id": episode_id, "dry_run": dry_run, "changed": changed,
+                "before": (before or EpisodeLimits()).public(), "after": after.public(),
+                "lines": lines, **self._describe_limits(episode_id, after)}
+
+    # ------------------------------------------------------------------ line caps
+
+    def effective_line_caps_usd_micros(self, episode_id: str,
+                                       limits: EpisodeLimits | None = None) -> dict[str, int]:
         """The Higgsfield line caps init_episode_budget creates for this episode: {line: cap micros}.
 
-        Standard lines (DEFAULT_LINE_CAPS_USD_MICROS) take the policy value when the policy has the
-        line for this episode (USD from ``usd.<ep>_lines_app_usd`` if given, else app credits
-        converted), otherwise the default; extra policy lines are added. Preflight checks THIS
-        total against the episode cap and stop, so a policy that sizes the lines for a smaller
-        episode cap is honoured (it used to check the bare defaults and refuse every cap < $55).
-        The revision reserve line is separate (REVISION_LINE) and not part of this total.
+        The episode's own line caps (``limits``) win. Other standard lines
+        (DEFAULT_LINE_CAPS_USD_MICROS) take the policy value when the policy has the line for this
+        episode (USD from ``usd.<ep>_lines_app_usd`` if given, else app credits converted),
+        otherwise the default; extra policy lines are added. Preflight checks THIS total against
+        the episode cap and stop, so a policy that sizes the lines for a smaller episode cap is
+        honoured (it used to check the bare defaults and refuse every cap < $55). The revision
+        reserve line is separate (REVISION_LINE) and not part of this total.
         """
         hf_budget = self.policy.get_higgsfield_budget(episode_id)
         policy_lines = hf_budget.get("lines", {})
@@ -421,21 +564,24 @@ class BudgetLedger:
         for line_name in policy_lines:
             if line_name not in caps:
                 caps[line_name] = _policy_cap(line_name)
+        if limits is not None:
+            caps.update(limits.line_caps_usd_micros)
         return caps
 
     async def init_episode_budget(self, episode_id: str):
         """
-        Initialize per-line dollar budgets for an episode from the gate policy.
+        Initialize per-line dollar budgets for an episode from its own limits and the gate policy.
         
         Always creates standard lines that code reserves against (see REQUIRED_BUDGET_LINES).
-        Uses policy values when available, otherwise defaults (see DEFAULT_LINE_CAPS_USD_MICROS).
-        Default caps total $44, under $48 stop threshold (80% of $60 cap) with $4 buffer.
+        Uses the episode's own line caps, then policy values, otherwise defaults (see
+        DEFAULT_LINE_CAPS_USD_MICROS). Default caps total $44, under $48 stop threshold (80% of $60
+        cap) with $4 buffer. Stops use the episode's stop percent.
         """
         await self.init_db()
-        settings = get_budget_settings()
 
         async with aiosqlite.connect(self.db_path, uri=True) as db:
-            for line_name, cap in self.effective_line_caps_usd_micros(episode_id).items():
+            limits, settings = await self._limits_in(db, episode_id)
+            for line_name, cap in self.effective_line_caps_usd_micros(episode_id, limits).items():
                 stop = compute_stop_usd_micros(cap, settings.stop_percent)
                 await self._insert_line(db, episode_id, "higgsfield", line_name, cap, stop)
 
@@ -454,22 +600,41 @@ class BudgetLedger:
         # preflight) take the current policy caps too; never below what they hold (non-strict).
         await self.sync_episode_lines(episode_id, reason="init_episode_budget", strict=False)
 
-    def target_line_caps_and_stops(self, episode_id: str) -> dict[str, tuple[int, int]]:
+    def target_line_caps_and_stops(self, episode_id: str, limits: EpisodeLimits | None = None,
+                                   settings: BudgetSettings | None = None) -> dict[str, tuple[int, int]]:
         """{line: (cap, stop)} that init_episode_budget creates now for the Higgsfield lines and the
-        revision reserve (policy caps for the episode else defaults; stop = EPISODE_STOP_PERCENT of
-        the cap; the revision reserve's stop equals its cap)."""
-        settings = get_budget_settings()
+        revision reserve (the episode's own line caps, else policy caps for the episode, else
+        defaults; stop = the stop percent of the cap; the revision reserve's stop equals its cap).
+        ``limits``/``settings``: the episode's own limits and the settings they give (default: the
+        server settings, no own limits; ``line_targets`` reads them for the episode)."""
+        settings = settings or with_episode_limits(get_budget_settings(), limits)
         out = {
             line: (cap, compute_stop_usd_micros(cap, settings.stop_percent))
-            for line, cap in self.effective_line_caps_usd_micros(episode_id).items()
+            for line, cap in self.effective_line_caps_usd_micros(episode_id, limits).items()
         }
         rev = settings.revision_reserve_usd_micros
         out[REVISION_LINE] = (rev, rev)
         return out
 
+    async def line_targets(self, episode_id: str) -> dict[str, tuple[int, int]]:
+        """target_line_caps_and_stops under the episode's own limits."""
+        async with aiosqlite.connect(self.db_path, uri=True) as db:
+            limits, settings = await self._limits_in(db, episode_id)
+        return self.target_line_caps_and_stops(episode_id, limits, settings)
+
+    @staticmethod
+    def _check_line_total(targets: dict[str, tuple[int, int]], settings: BudgetSettings) -> None:
+        hf_total = sum(cap for line, (cap, _s) in targets.items() if line != REVISION_LINE)
+        if hf_total > settings.episode_stop_usd_micros:
+            raise ValueError(
+                f"line caps total {micros_to_usd_str(hf_total)} USD exceeds episode stop "
+                f"{micros_to_usd_str(settings.episode_stop_usd_micros)} USD"
+            )
+
     async def sync_episode_lines(self, episode_id: str, *, reason: str = "",
                                  strict: bool = True, dry_run: bool = False) -> dict[str, Any]:
-        """Re-apply the current policy/env caps to an episode's EXISTING Higgsfield lines.
+        """Re-apply the current caps (the episode's own limits, policy, env) to an episode's
+        EXISTING Higgsfield lines.
 
         Lines are created once (INSERT OR IGNORE), so a line made by an earlier start (e.g. a start
         that then failed preflight with the default caps) kept those caps for the life of the
@@ -483,63 +648,16 @@ class BudgetLedger:
         Returns {"changed": [...], "skipped": [...], "unchanged": [...]}.
         """
         await self.init_db()
-        settings = get_budget_settings()
-        targets = self.target_line_caps_and_stops(episode_id)
-        hf_total = sum(cap for line, (cap, _s) in targets.items() if line != REVISION_LINE)
-        if strict and hf_total > settings.episode_stop_usd_micros:
-            # (non-strict = init_episode_budget: preflight reports an over-stop policy itself)
-            raise ValueError(
-                f"line caps total {micros_to_usd_str(hf_total)} USD exceeds episode stop "
-                f"{micros_to_usd_str(settings.episode_stop_usd_micros)} USD"
-            )
-        changed, skipped, unchanged = [], [], []
         async with aiosqlite.connect(self.db_path, uri=True) as db:
             await db.execute("BEGIN IMMEDIATE")
             try:
-                plan = []
-                for line, (cap, stop) in targets.items():
-                    async with db.execute(
-                        "SELECT cap_usd_micros, stop_usd_micros, spent_usd_micros, reserved_usd_micros "
-                        "FROM budget_lines WHERE line_id = ?", (f"{episode_id}:{line}",)
-                    ) as cur:
-                        row = await cur.fetchone()
-                    if row is None:
-                        plan.append((line, None, None, cap, stop))
-                        continue
-                    old_cap, old_stop, spent, reserved = row
-                    if (old_cap, old_stop) == (cap, stop):
-                        unchanged.append(line)
-                        continue
-                    held = spent + reserved
-                    if stop < held:
-                        msg = (f"{line}: new stop {micros_to_usd_str(stop)} USD is below what the line "
-                               f"already holds ({micros_to_usd_str(held)} USD)")
-                        if strict:
-                            raise ValueError(msg)
-                        skipped.append({"line": line, "reason": msg})
-                        continue
-                    plan.append((line, old_cap, old_stop, cap, stop))
-                now = _now_iso()
-                for line, old_cap, old_stop, cap, stop in plan:
-                    line_id = f"{episode_id}:{line}"
-                    entry = {"line": line, "old_cap_usd_micros": old_cap, "old_stop_usd_micros": old_stop,
-                             "cap_usd_micros": cap, "stop_usd_micros": stop}
-                    changed.append(entry)
-                    if dry_run:
-                        continue
-                    if old_cap is None:
-                        await self._insert_line(db, episode_id, "higgsfield", line, cap, stop)
-                    else:
-                        await db.execute(
-                            "UPDATE budget_lines SET cap_usd_micros = ?, stop_usd_micros = ? WHERE line_id = ?",
-                            (cap, stop, line_id))
-                    await db.execute(
-                        "INSERT INTO budget_transactions (line_id, episode_id, job_id, txn_type, amount, "
-                        "timestamp, reason) VALUES (?, ?, NULL, 'cap_sync', ?, ?, ?)",
-                        (line_id, episode_id, cap, now,
-                         f"cap {micros_to_usd_str(old_cap or 0)} -> {micros_to_usd_str(cap)}, stop "
-                         f"{micros_to_usd_str(old_stop or 0)} -> {micros_to_usd_str(stop)}"
-                         + (f": {reason}" if reason else "")))
+                limits, settings = await self._limits_in(db, episode_id)
+                targets = self.target_line_caps_and_stops(episode_id, limits, settings)
+                if strict:
+                    # (non-strict = init_episode_budget: preflight reports an over-stop policy itself)
+                    self._check_line_total(targets, settings)
+                result = await self._apply_line_targets(db, episode_id, targets, reason=reason,
+                                                        strict=strict, dry_run=dry_run)
                 if dry_run:
                     await db.rollback()
                 else:
@@ -547,16 +665,66 @@ class BudgetLedger:
             except BaseException:
                 await db.rollback()
                 raise
-        return {"changed": changed, "skipped": skipped, "unchanged": unchanged, "dry_run": dry_run}
+        return {**result, "dry_run": dry_run}
+
+    async def _apply_line_targets(self, db, episode_id: str, targets: dict[str, tuple[int, int]], *,
+                                  reason: str, strict: bool, dry_run: bool) -> dict[str, list]:
+        """Move the episode's lines to ``targets`` in the caller's transaction (sync_episode_lines)."""
+        changed, skipped, unchanged = [], [], []
+        plan = []
+        for line, (cap, stop) in targets.items():
+            async with db.execute(
+                "SELECT cap_usd_micros, stop_usd_micros, spent_usd_micros, reserved_usd_micros "
+                "FROM budget_lines WHERE line_id = ?", (f"{episode_id}:{line}",)
+            ) as cur:
+                row = await cur.fetchone()
+            if row is None:
+                plan.append((line, None, None, cap, stop))
+                continue
+            old_cap, old_stop, spent, reserved = row
+            if (old_cap, old_stop) == (cap, stop):
+                unchanged.append(line)
+                continue
+            held = spent + reserved
+            if stop < held:
+                msg = (f"{line}: new stop {micros_to_usd_str(stop)} USD is below what the line "
+                       f"already holds ({micros_to_usd_str(held)} USD)")
+                if strict:
+                    raise ValueError(msg)
+                skipped.append({"line": line, "reason": msg})
+                continue
+            plan.append((line, old_cap, old_stop, cap, stop))
+        now = _now_iso()
+        for line, old_cap, old_stop, cap, stop in plan:
+            line_id = f"{episode_id}:{line}"
+            entry = {"line": line, "old_cap_usd_micros": old_cap, "old_stop_usd_micros": old_stop,
+                     "cap_usd_micros": cap, "stop_usd_micros": stop}
+            changed.append(entry)
+            if dry_run:
+                continue
+            if old_cap is None:
+                await self._insert_line(db, episode_id, "higgsfield", line, cap, stop)
+            else:
+                await db.execute(
+                    "UPDATE budget_lines SET cap_usd_micros = ?, stop_usd_micros = ? WHERE line_id = ?",
+                    (cap, stop, line_id))
+            await db.execute(
+                "INSERT INTO budget_transactions (line_id, episode_id, job_id, txn_type, amount, "
+                "timestamp, reason) VALUES (?, ?, NULL, 'cap_sync', ?, ?, ?)",
+                (line_id, episode_id, cap, now,
+                 f"cap {micros_to_usd_str(old_cap or 0)} -> {micros_to_usd_str(cap)}, stop "
+                 f"{micros_to_usd_str(old_stop or 0)} -> {micros_to_usd_str(stop)}"
+                 + (f": {reason}" if reason else "")))
+        return {"changed": changed, "skipped": skipped, "unchanged": unchanged}
 
     async def ensure_audio_line(self, episode_id: str, line_name: str) -> None:
         """Create an ElevenLabs audio line with its default cap if the policy did not (no-op otherwise)."""
         if line_name not in DEFAULT_AUDIO_LINE_CAPS_USD_MICROS:
             raise ValueError(f"{line_name} is not an audio budget line")
         await self.init_db()
-        settings = get_budget_settings()
         cap = DEFAULT_AUDIO_LINE_CAPS_USD_MICROS[line_name]
         async with aiosqlite.connect(self.db_path, uri=True) as db:
+            _limits, settings = await self._limits_in(db, episode_id)
             await self._insert_line(db, episode_id, "elevenlabs", line_name, cap,
                                     compute_stop_usd_micros(cap, settings.stop_percent))
             await db.commit()
@@ -590,17 +758,18 @@ class BudgetLedger:
         stop_usd_micros: int | None = None, provider: str = "higgsfield",
     ):
         """
-        Set a budget line directly (admin/tests). Stop defaults to 80% of the cap (integer math).
-        Replaces an existing line and resets its spent/reserved to 0.
+        Set a budget line directly (admin/tests). Stop defaults to the episode's stop percent of
+        the cap (80% unless set; integer math). Replaces an existing line and resets its
+        spent/reserved to 0.
         """
         _require_int("cap_usd_micros", cap_usd_micros)
+        await self.init_db()
         if stop_usd_micros is None:
             stop_usd_micros = compute_stop_usd_micros(
-                cap_usd_micros, get_budget_settings().stop_percent)
+                cap_usd_micros, (await self.episode_settings(episode_id)).stop_percent)
         _require_int("stop_usd_micros", stop_usd_micros)
         if stop_usd_micros > cap_usd_micros:
             raise ValueError("stop_usd_micros must be <= cap_usd_micros")
-        await self.init_db()
         async with aiosqlite.connect(self.db_path, uri=True) as db:
             await self._insert_line(db, episode_id, provider, line_name,
                                     cap_usd_micros, stop_usd_micros, replace=True)
@@ -612,16 +781,17 @@ class BudgetLedger:
     ) -> bool:
         """
         Create a budget line when it is missing; an existing line keeps its cap, stop, spend and
-        holds. Stop defaults to EPISODE_STOP_PERCENT of the cap (integer math). True when created.
+        holds. Stop defaults to the episode's stop percent of the cap (EPISODE_STOP_PERCENT unless
+        the episode set its own; integer math). True when created.
         """
         _require_int("cap_usd_micros", cap_usd_micros, positive=True)
+        await self.init_db()
         if stop_usd_micros is None:
             stop_usd_micros = compute_stop_usd_micros(
-                cap_usd_micros, get_budget_settings().stop_percent)
+                cap_usd_micros, (await self.episode_settings(episode_id)).stop_percent)
         _require_int("stop_usd_micros", stop_usd_micros)
         if stop_usd_micros > cap_usd_micros:
             raise ValueError("stop_usd_micros must be <= cap_usd_micros")
-        await self.init_db()
         async with aiosqlite.connect(self.db_path, uri=True) as db:
             async with db.execute("SELECT 1 FROM budget_lines WHERE line_id = ?",
                                   (f"{episode_id}:{line_name}",)) as cur:
@@ -722,11 +892,12 @@ class BudgetLedger:
         """
         amount = _require_int("amount_usd_micros", amount_usd_micros, positive=True)
         line_id = f"{episode_id}:{line_name}"
-        settings = get_budget_settings()
 
         async with aiosqlite.connect(self.db_path, uri=True) as db:
             await db.execute("BEGIN IMMEDIATE")
             try:
+                # the episode's own cap and stop (else the env's); GC.01 headroom is server-wide
+                _limits, settings = await self._limits_in(db, episode_id)
                 async with db.execute("""
                     SELECT spent_usd_micros, reserved_usd_micros, stop_usd_micros, cap_usd_micros
                     FROM budget_lines WHERE line_id = ?
@@ -999,11 +1170,11 @@ class BudgetLedger:
         amount = _require_int("amount_usd_micros", amount_usd_micros, positive=True)
         if round_id not in REVIEW_ROUNDS:
             raise ValueError(f"round_id must be one of {REVIEW_ROUNDS}, got {round_id!r}")
-        settings = get_budget_settings()
         await self.init_db()
         async with aiosqlite.connect(self.db_path, uri=True) as db:
             await db.execute("BEGIN IMMEDIATE")
             try:
+                _limits, settings = await self._limits_in(db, episode_id)
                 async with db.execute(
                     "SELECT usd_micros, status FROM round_holds WHERE hold_key = ?", (hold_key,)
                 ) as cur:
@@ -1109,9 +1280,10 @@ class BudgetLedger:
         return dict(zip(("episode_id", "round_id", "shot_id", "retry_key", "usd_micros", "status"), row))
 
     async def get_round_status(self, episode_id: str) -> dict[str, Any]:
-        """Per-round totals, caps and per-shot paid retry counts (usd_micros)."""
-        settings = get_budget_settings()
+        """Per-round totals, caps and per-shot paid retry counts (usd_micros), under the episode's
+        own limits."""
         await self.init_db()
+        settings = await self.episode_settings(episode_id)
         rounds: dict[str, Any] = {
             r: {"round_id": r, "total_usd_micros": 0, "cap_usd_micros": settings.round_cap_usd_micros,
                 "stop_usd_micros": settings.round_stop_usd_micros, "paid_retries": {}}
@@ -1137,6 +1309,8 @@ class BudgetLedger:
             r["at_stop"] = r["total_usd_micros"] >= r["stop_usd_micros"]
         return {"episode_id": episode_id, "unit": "usd_micros",
                 "max_paid_retries_per_shot_per_round": settings.max_paid_retries_per_shot_per_round,
+                "round_cap_usd_micros": settings.round_cap_usd_micros,
+                "round_stop_usd_micros": settings.round_stop_usd_micros,
                 "rounds": rounds}
 
     # ------------------------------------------------------------------ per-job ledger
@@ -1262,10 +1436,11 @@ class BudgetLedger:
         }
 
     async def get_episode_summary(self, episode_id: str) -> dict[str, Any]:
-        """Budget summary for an episode (all amounts int usd_micros)."""
+        """Budget summary for an episode (all amounts int usd_micros), under its own limits;
+        ``limits`` says which limits are the episode's own and which follow the server."""
         await self.init_db()
-        settings = get_budget_settings()
         async with aiosqlite.connect(self.db_path, uri=True) as db:
+            limits, settings = await self._limits_in(db, episode_id)
             async with db.execute("""
                 SELECT line_id, provider, line_name, spent_usd_micros, reserved_usd_micros,
                        cap_usd_micros, stop_usd_micros
@@ -1300,6 +1475,10 @@ class BudgetLedger:
             "episode_cap": settings.episode_cap_usd_micros,
             "episode_stop": settings.episode_stop_usd_micros,
             "episode_at_stop": episode_total >= settings.episode_stop_usd_micros,
+            "stop_percent": settings.stop_percent,
+            "round_cap": settings.round_cap_usd_micros,
+            "round_stop": settings.round_stop_usd_micros,
             "gc01_headroom": settings.gc01_headroom_usd_micros,
             "balance": balance,
+            "limits": self._describe_limits(episode_id, limits),
         }

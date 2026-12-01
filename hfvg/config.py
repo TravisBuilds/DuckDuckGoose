@@ -156,9 +156,11 @@ class Config:
     # LIST PRICE BEFORE DISCOUNT, derived: see _load_rate_table().
     MODEL_USD_PER_SECOND_MICROS: dict = _load_rate_table()
 
-    # Max retry attempts per shot (server-side enforcement). Checked by the retry_shot update
-    # validator on the worker: a refusal leaves no workflow history, so the value can be changed for
-    # running episodes (restart the worker). See docs/LOCAL-DEV.md "Raising the still retry limit".
+    # Max retry attempts per shot (server-side enforcement), the default for every episode: one with
+    # its own limit (docs/EPISODE-LIMITS.md) gets it sent with the retry_shot update instead. Checked
+    # by the update validator on the worker: a refusal leaves no workflow history, so the value can
+    # be changed for running episodes (restart the worker). See docs/LOCAL-DEV.md "Raising the still
+    # retry limit".
     MAX_SHOT_RETRIES: int = int(os.getenv("MAX_SHOT_RETRIES", "1"))
     # The MAX_SHOT_RETRIES of the workers that ran before the validator: their retry_shot handler
     # applied the limit inside the workflow history, so those recorded updates replay against this
@@ -166,9 +168,11 @@ class Config:
     # MAX_SHOT_RETRIES other than 1.
     LEGACY_MAX_SHOT_RETRIES: int = int(os.getenv("LEGACY_MAX_SHOT_RETRIES", "1"))
 
-    # G-BUD-1: max PAID retries per shot per review round (G2 stills, G3 clips). The workflow uses
-    # this for its fail-fast refusal; the USD ledger (hfvg.budget) enforces the same env value at
-    # the paid submit. Per-round cap: ROUND_CAP_USD (default 10.00, 80% stop) in hfvg.budget.
+    # G-BUD-1: max PAID retries per shot per review round (G2 stills, G3 clips), the default for
+    # every episode. The retry_clip validator uses it for its fail-fast refusal unless the update
+    # carries the episode's own limit (docs/EPISODE-LIMITS.md); the USD ledger (hfvg.budget)
+    # enforces the episode's limit (its own, else this env value) at the paid submit. Per-round cap:
+    # ROUND_CAP_USD (default 10.00, 80% stop) in hfvg.budget.
     MAX_PAID_RETRIES_PER_SHOT_PER_ROUND: int = int(os.getenv("MAX_PAID_RETRIES_PER_SHOT_PER_ROUND", "1"))
 
     # Recovery (Round 2). Read again at call time by hfvg.activities.reconcile (env wins).

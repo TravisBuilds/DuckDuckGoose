@@ -450,11 +450,14 @@ def smoke_test(episode_id: str, live: bool):
 @click.argument("episode_id")
 @click.argument("shot_id")
 def retry_shot(episode_id: str, shot_id: str):
-    """Retry a failed shot (only valid while parked at G1/G2)."""
+    """Retry a failed shot (only valid while parked at G1/G2), within the episode's max shot
+    retries (its own setting, else MAX_SHOT_RETRIES)."""
     
     async def _retry():
         from temporalio.client import WorkflowUpdateFailedError
         from temporalio.exceptions import ApplicationError
+
+        from hfvg.budget import BudgetLedger
         
         client = await Client.connect(
             config.TEMPORAL_HOST,
@@ -462,9 +465,14 @@ def retry_shot(episode_id: str, shot_id: str):
         )
         
         handle = client.get_workflow_handle(episode_id)
+        limits = await BudgetLedger(os.getenv("DATABASE_PATH", "./data/studio.db")).episode_limits(episode_id)
+        own_limit = limits.max_shot_retries if limits else None
         
         try:
-            result = await handle.execute_update("retry_shot", shot_id)
+            if own_limit is not None:
+                result = await handle.execute_update("retry_shot", args=[shot_id, None, own_limit])
+            else:
+                result = await handle.execute_update("retry_shot", shot_id)
             click.echo(f"✓ Retry queued for shot {shot_id}: {result}")
         except WorkflowUpdateFailedError as e:
             if e.cause and isinstance(e.cause, ApplicationError):
@@ -961,7 +969,8 @@ cli.add_command(mix, name="deliver")
 
 @cli.group()
 def budget():
-    """Dollar budget ledger: the manually recorded Higgsfield balance (GC.01)."""
+    """Dollar budget ledger: the manually recorded Higgsfield balance (GC.01) and each episode's
+    own limits."""
 
 
 def _balance_report(status: dict) -> dict:
@@ -1014,6 +1023,60 @@ def show_balance():
     click.echo(json.dumps(report, indent=2))
     if not report["fresh"]:
         raise SystemExit(1)
+
+
+def _pairs(values: tuple[str, ...], option: str) -> list[tuple[str, str]]:
+    out = []
+    for value in values:
+        name, sep, setting = value.partition("=")
+        if not sep or not name.strip():
+            raise click.BadParameter(f"expected NAME=VALUE, got {value!r}", param_hint=option)
+        out.append((name.strip(), setting.strip()))
+    return out
+
+
+@budget.command("limits")
+@click.argument("episode_id")
+@click.option("--set", "set_pairs", multiple=True, metavar="NAME=VALUE",
+              help="Give the episode its own limit: episode_cap_usd, round_cap_usd (USD), stop_percent "
+                   "(1-100), max_shot_retries, max_paid_retries_per_shot_per_round (0-20). Repeatable.")
+@click.option("--line-cap", "line_caps", multiple=True, metavar="LINE=USD",
+              help="The episode's own cap for one Higgsfield line (LINE=none drops it). Repeatable.")
+@click.option("--clear", "clear", multiple=True, metavar="NAME",
+              help="Put a limit back on the server default (line_caps_usd: every own line cap). Repeatable.")
+@click.option("--reason", default=None, help="Who approved the limits and why (required to change them)")
+@click.option("--dry-run", is_flag=True, help="Show the result without writing it")
+@click.option("--history", is_flag=True, help="Also list the changes to the episode's setting")
+def episode_limits(episode_id: str, set_pairs: tuple[str, ...], line_caps: tuple[str, ...],
+                   clear: tuple[str, ...], reason: str | None, dry_run: bool, history: bool):
+    """Show the limits EPISODE_ID runs under, or give it its own.
+
+    Without --set / --line-cap / --clear: every limit with its source (the episode's own setting
+    or the server default; line caps: episode, gate policy or default). With them: changes the
+    episode's own setting, same rules as POST /api/budget/<episode_id>/limits (its existing lines
+    move to the new caps; refused, with nothing written, when a line holds more or the line caps
+    pass the episode stop). Every other episode keeps the env defaults. Uses DATABASE_PATH
+    (default ./data/studio.db)."""
+    from hfvg.budget import BudgetLedger, EpisodeLimitsError
+    ledger = BudgetLedger(os.getenv("DATABASE_PATH", "./data/studio.db"))
+    if not (set_pairs or line_caps or clear):
+        click.echo(json.dumps(asyncio.run(ledger.get_episode_limits(episode_id, history=history)), indent=2))
+        return
+    if not reason:
+        raise click.UsageError("--reason is required to change an episode's limits")
+    limits: dict = dict(_pairs(set_pairs, "--set"))
+    if line_caps:
+        limits["line_caps_usd"] = {line: None if usd.lower() in ("none", "null", "") else usd
+                                   for line, usd in _pairs(line_caps, "--line-cap")}
+    try:
+        result = asyncio.run(ledger.set_episode_limits(
+            episode_id, set_limits=limits, clear=list(clear), reason=reason, set_by="cli", dry_run=dry_run))
+    except EpisodeLimitsError as e:
+        raise click.UsageError(str(e))
+    except ValueError as e:
+        click.echo(f"Refused: {e}", err=True)
+        raise SystemExit(1)
+    click.echo(json.dumps(result, indent=2))
 
 
 @cli.command("select-still")

@@ -40,7 +40,7 @@ import secrets
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated, Optional
+from typing import Annotated, Any, Optional
 
 from fastapi import FastAPI, HTTPException, Header, UploadFile, File, Form, Cookie, Response, Body, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -953,6 +953,9 @@ class BudgetResponse(BaseModel):
     episode_stop_usd: str
     gc01_headroom_usd: str
     balance: dict
+    # the episode's stop percent and every limit it runs under, with its source (episode / server)
+    stop_percent: int
+    limits: dict
 
 
 class ManualBalanceRequest(BaseModel):
@@ -2771,6 +2774,8 @@ async def get_budget_status(
         episode_stop_usd=micros_to_usd_str(summary["episode_stop"]),
         gc01_headroom_usd=micros_to_usd_str(summary["gc01_headroom"]),
         balance=summary["balance"],
+        stop_percent=summary["stop_percent"],
+        limits=summary["limits"],
     )
 
 
@@ -2912,6 +2917,79 @@ async def sync_budget_lines(
                  _json.dumps({"reason": request.reason, "changed": result["changed"]}), "admin"))
             await db.commit()
     return {"success": True, "episode_id": episode_id, **result}
+
+
+@app.get("/api/budget/{episode_id}/limits")
+async def get_episode_limits(
+    episode_id: str,
+    history: bool = False,
+    authorization: str | None = Header(None),
+    studio_admin_token: str | None = Cookie(None),
+):
+    """Every budget and retry limit the episode runs under, each with its source: ``episode`` (its
+    own setting) or ``server`` (the env default); line caps: ``episode``, ``policy`` or ``default``.
+    ``history=true`` adds the changes to the episode's setting. Member or admin (read-only)."""
+    await verify_auth_unified(authorization, studio_admin_token, require_admin=False)
+    validate_episode_id(episode_id)
+    from hfvg.budget import BudgetLedger
+
+    return await BudgetLedger(DATABASE_PATH).get_episode_limits(episode_id, history=history)
+
+
+get_episode_limits.allow_members = True
+
+
+class EpisodeLimitsRequest(BaseModel):
+    limits: dict[str, Any] = Field(default_factory=dict, description=(
+        "Limits to set for this episode: episode_cap_usd, round_cap_usd (decimal USD strings), "
+        "stop_percent (1-100), max_shot_retries, max_paid_retries_per_shot_per_round (0-20), "
+        "line_caps_usd ({line: USD string, or null to drop the line's own cap})"))
+    clear: list[str] = Field(default_factory=list, description="Limits to put back on the server default")
+    reason: str = Field(..., min_length=3, max_length=500, description="Who approved the limits and why")
+    dry_run: bool = Field(False, description="Report the result without writing it")
+
+
+@app.post("/api/budget/{episode_id}/limits")
+async def set_episode_limits(
+    episode_id: str,
+    request: EpisodeLimitsRequest,
+    authorization: str | None = Header(None),
+    studio_admin_token: str | None = Cookie(None),
+):
+    """Give one episode its own budget and retry limits, or put some back on the server default.
+
+    The env values (EPISODE_CAP_USD, EPISODE_STOP_PERCENT, ROUND_CAP_USD, MAX_SHOT_RETRIES,
+    MAX_PAID_RETRIES_PER_SHOT_PER_ROUND) and the gate policy line caps stay the defaults for every
+    other episode. The episode's existing lines move to the new caps in the same transaction
+    (sync_episode_lines rules: never below what a line holds, line caps never above the episode
+    stop in total); refusals -> 409, nothing written. The balance gate (GC.01) and the estimate
+    rules are server-wide and not settable here. Audited. Requires admin auth."""
+    if studio_admin_token:
+        await verify_admin_cookie(studio_admin_token)
+    else:
+        verify_admin_secret(authorization)
+    validate_episode_id(episode_id)
+    from hfvg.budget import BudgetLedger, EpisodeLimitsError
+
+    try:
+        result = await BudgetLedger(DATABASE_PATH).set_episode_limits(
+            episode_id, set_limits=request.limits, clear=request.clear, reason=request.reason,
+            set_by="admin", dry_run=request.dry_run)
+    except EpisodeLimitsError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    if not request.dry_run and result["changed"]:
+        import aiosqlite
+
+        async with aiosqlite.connect(DATABASE_PATH) as db:
+            await db.execute(
+                "INSERT INTO audit_log (episode_id, action, details, user) VALUES (?, ?, ?, ?)",
+                (episode_id, "episode_limits",
+                 json.dumps({"reason": request.reason, "before": result["before"], "after": result["after"],
+                             "lines_changed": result["lines"]["changed"]}), "admin"))
+            await db.commit()
+    return {"success": True, **result}
 
 
 @app.get("/api/budget/balance")
@@ -4538,6 +4616,16 @@ async def _retry_clip_prompt_problem(episode_id: str, shot_id: str, prompt_overr
     return None
 
 
+async def _episode_retry_limit(episode_id: str, setting: str) -> int | None:
+    """The episode's own retry limit ``setting`` (an EpisodeLimits field), sent with the retry update;
+    None when the episode follows the server default (the update keeps its old argument shape and
+    the worker's limit applies)."""
+    from hfvg.budget import BudgetLedger
+
+    limits = await BudgetLedger(DATABASE_PATH).episode_limits(episode_id)
+    return None if limits is None else getattr(limits, setting)
+
+
 async def _refuse_retry_clip_prompt(episode_id: str, shot_id: str, prompt_override: str | None,
                                     clip_route: dict | None = None) -> None:
     problem = await _retry_clip_prompt_problem(episode_id, shot_id, prompt_override, clip_route)
@@ -4567,8 +4655,9 @@ async def retry_clip(
     """
     G-RETRY-1: re-run ONLY the clip of a shot after G2, reusing its approved still.
 
-    Bounded by MAX_PAID_RETRIES_PER_SHOT_PER_ROUND (default 1) and the per-round USD cap, both
-    checked before any paid submit; refusals -> 409. The retry has its own deterministic job id.
+    Bounded by the episode's max paid retries per shot per round (its own setting, else
+    MAX_PAID_RETRIES_PER_SHOT_PER_ROUND, default 1) and the per-round USD cap, both checked before
+    any paid submit; refusals -> 409. The retry has its own deterministic job id.
 
     Requires: Authorization header with admin secret OR session cookie.
     """
@@ -4582,7 +4671,11 @@ async def retry_clip(
     # validator, which rejects before the update is accepted (nothing counted, no spend)
     await _refuse_retry_clip_prompt(episode_id, shot_id, request.prompt_override, request.clip_route)  # GAP-66
 
-    if request.clip_route is not None:  # GAP-72 (5-arg shape)
+    own_limit = await _episode_retry_limit(episode_id, "max_paid_retries_per_shot_per_round")
+    if own_limit is not None:  # the episode's own limit (6-arg shape)
+        args = [shot_id, request.reason, request.prompt_override, request.duration_s,
+                dict(request.clip_route) if request.clip_route is not None else None, own_limit]
+    elif request.clip_route is not None:  # GAP-72 (5-arg shape)
         args = [shot_id, request.reason, request.prompt_override, request.duration_s, dict(request.clip_route)]
     else:
         args = ([shot_id, request.reason, request.prompt_override]
@@ -5626,8 +5719,9 @@ async def retry_shot(
     Retry a failed shot (only valid while parked at G1/G2 for a shot in failed_shots).
     
     Re-runs only that shot's still child, respects credit/USD cap and smoke gate,
-    enforces MAX_SHOT_RETRIES from config, uses NEW idempotency key per attempt,
-    moves shot from failed_shots back to running then to done or failed.
+    enforces the episode's max shot retries (its own setting, else MAX_SHOT_RETRIES from config),
+    uses NEW idempotency key per attempt, moves shot from failed_shots back to running then to
+    done or failed.
 
     ``approved_usd_micros`` (the studio page sends the price it showed, POST .../retry/estimate): the
     redo is re-priced first and refused (409) when it now costs more, or when the live balance gate
@@ -5662,7 +5756,11 @@ async def retry_shot(
                 if plan is None:
                     plan = await handle.query("retry_prompt_plan", args=[shot_id, None])
                 await _refuse_unapproved_redo(shot_id, plan, request.approved_usd_micros)
-            if request is not None and request.prompt_append is not None:
+            own_limit = await _episode_retry_limit(episode_id, "max_shot_retries")
+            if own_limit is not None:
+                result = await handle.execute_update(
+                    "retry_shot", args=[shot_id, request.prompt_append if request else None, own_limit])
+            elif request is not None and request.prompt_append is not None:
                 result = await handle.execute_update(
                     "retry_shot", args=[shot_id, request.prompt_append])
             else:

@@ -1,6 +1,7 @@
 """EpisodeWorkflow V2: Handbook-compliant workflow with steps 0-7 and project owner approval points."""
 
 import asyncio
+import math
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -12,6 +13,7 @@ with workflow.unsafe.imports_passed_through():
     from hfvg.plan_resync import clip_fields, plan_replan, plan_resync  # GAP-28 (pure, deterministic)
     from hfvg.aspect import PORTRAIT, episode_aspect  # pure
     from hfvg import budget
+    from hfvg.episode_limits import MAX_RETRY_SETTING
     from hfvg.config import config  # Non-deterministic module with os.getenv
     from hfvg.activities import (
         generate_music,
@@ -42,6 +44,15 @@ def amend_prompt(base: str, prompt_append: str) -> tuple[str, str]:
     """(amended prompt, normalised amendment) for a G2 re-roll's prompt_append (GAP-13)."""
     amendment = " ".join(prompt_append.split())
     return f"{base.rstrip()} {amendment}", amendment
+
+
+def retry_limit_problem(limit: Any) -> str | None:
+    """Why the episode's own retry limit sent with retry_shot / retry_clip is invalid (None = valid,
+    or not sent: the worker's default applies)."""
+    if limit is None or (isinstance(limit, int) and not isinstance(limit, bool)
+                         and 0 <= limit <= MAX_RETRY_SETTING):
+        return None
+    return f"the episode's retry limit must be a whole number from 0 to {MAX_RETRY_SETTING}, got {limit!r}"
 
 
 # GAP-68: start_to_close cap (minutes) for assemble_mute_edit; RIFE retimes run on the CPU.
@@ -992,7 +1003,6 @@ class EpisodeWorkflowV2:
                         "rejected_at_g2": sorted(
                             s for s, d in self.state.shot_decisions.items() if d == "rejected"
                         ),
-                        "max_paid_retries_per_shot_per_round": config.MAX_PAID_RETRIES_PER_SHOT_PER_ROUND,
                     },
                 ],
                 start_to_close_timeout=timedelta(seconds=30),
@@ -2431,7 +2441,8 @@ class EpisodeWorkflowV2:
             workflow.logger.warning(f"retry_still_ready called for {shot_id} but not in pending_retries")
     
     @workflow.update
-    async def retry_shot(self, shot_id: str, prompt_append: str | None = None) -> dict:
+    async def retry_shot(self, shot_id: str, prompt_append: str | None = None,
+                         max_retries: int | None = None) -> dict:
         """
         Retry a failed shot (only valid while parked at G1/G2 for a shot in failed_shots).
 
@@ -2440,7 +2451,8 @@ class EpisodeWorkflowV2:
         plan as ``prompt_amendments`` and in the update result.
         
         Re-runs only that shot's still child, respects credit/USD cap and smoke gate,
-        enforces MAX_SHOT_RETRIES from config (in the validator, see validate_retry_shot),
+        enforces the retry limit in the validator (see validate_retry_shot): ``max_retries``, the
+        episode's own limit sent by the caller, else MAX_SHOT_RETRIES from config,
         uses NEW idempotency key per attempt, moves shot from failed_shots back to running
         then to done or failed, and records attempts in episode state.
         
@@ -2600,10 +2612,13 @@ class EpisodeWorkflowV2:
             )
 
     @retry_shot.validator
-    def validate_retry_shot(self, shot_id: str, prompt_append: str | None = None):
-        # A refusal here is not recorded in the history, so MAX_SHOT_RETRIES can change for running
-        # episodes: the limit of the worker that receives the update applies.
-        refusal = self._retry_shot_refusal(shot_id, prompt_append, config.MAX_SHOT_RETRIES)
+    def validate_retry_shot(self, shot_id: str, prompt_append: str | None = None,
+                            max_retries: int | None = None):
+        # A refusal here is not recorded in the history, so the limit can change for running
+        # episodes: the episode's own limit (sent with the update), else the worker's MAX_SHOT_RETRIES.
+        problem = retry_limit_problem(max_retries)
+        refusal = f"Cannot retry {shot_id}: {problem}" if problem else self._retry_shot_refusal(
+            shot_id, prompt_append, config.MAX_SHOT_RETRIES if max_retries is None else max_retries)
         if refusal:
             raise ApplicationError(refusal, non_retryable=True)
 
@@ -2777,8 +2792,9 @@ class EpisodeWorkflowV2:
         return None
 
     def _clip_retry_problem(self, shot_id: str, reason: str, duration_s: int | None = None,
-                            clip_route: dict | None = None) -> str | None:
-        """Why retry_clip(shot_id) is not allowed right now (None = allowed). No side effects."""
+                            clip_route: dict | None = None, limit: float = math.inf) -> str | None:
+        """Why retry_clip(shot_id) is not allowed right now (None = allowed). ``limit``: the paid clip
+        retries a shot may have (default: no limit). No side effects."""
         if not (self.approved_g2_scene_stills and "G2_SCENE_STILLS" in self.passed_gates):
             return "G2 not approved yet (clips not started); use retry_shot for stills"
         if self.approved_g_final_cut:
@@ -2798,7 +2814,6 @@ class EpisodeWorkflowV2:
             return "still was rejected at G2; a rejected still is never animated"
         if not outcome.get("still_url"):
             return "no approved still to animate (the shot failed before its still landed)"
-        limit = config.MAX_PAID_RETRIES_PER_SHOT_PER_ROUND
         if self.clip_retries.get(shot_id, 0) >= limit:
             return f"max paid clip retries per shot per round ({limit}) reached"
         base_params = self.launched_shot_plans[shot_id].get("params") or {}
@@ -2814,16 +2829,21 @@ class EpisodeWorkflowV2:
 
     @workflow.update
     async def retry_clip(self, shot_id: str, reason: str, prompt_override: str | None = None,
-                         duration_s: int | None = None, clip_route: dict | None = None) -> dict:
+                         duration_s: int | None = None, clip_route: dict | None = None,
+                         max_paid_retries: int | None = None) -> dict:
         """G-RETRY-1: re-run ONLY the clip of a shot after G2, reusing its approved still.
 
-        Bounded: at most MAX_PAID_RETRIES_PER_SHOT_PER_ROUND (default 1) paid clip retries per shot in
-        the G3 clip round, and the per-round USD cap / episode stop are checked on the USD ledger
-        (check_round_budget_activity) BEFORE the child starts; the paid submit enforces both again.
+        Bounded: at most ``max_paid_retries`` (the episode's own limit, sent by the caller) else
+        MAX_PAID_RETRIES_PER_SHOT_PER_ROUND (default 1) paid clip retries per shot in the G3 clip
+        round, checked by the validator; the per-round USD cap / episode stop and the episode's
+        per-shot limit are checked on the USD ledger (check_round_budget_activity) BEFORE the child
+        starts, and the paid submit enforces them again.
         The child {ep}-shot-{shot}-clipretry{n} gets a deterministic job id
         clip-{ep}-{shot}-v{version}-c{n}, so a replayed/retried submit is idempotent. Final-cut
         approval is held back while the retry runs.
         """
+        # No limit here: the validator applied it, and this re-check also runs on replay, where a limit
+        # lowered since the retry was recorded must not refuse it. The ledger enforces the limit too.
         problem = self._clip_retry_problem(shot_id, reason, duration_s, clip_route)
         if problem:  # re-check: state may have moved since the validator ran
             raise ApplicationError(f"Cannot retry clip for {shot_id}: {problem}", non_retryable=True)
@@ -2916,8 +2936,12 @@ class EpisodeWorkflowV2:
 
     @retry_clip.validator
     def validate_retry_clip(self, shot_id: str, reason: str, prompt_override: str | None = None,
-                            duration_s: int | None = None, clip_route: dict | None = None):
-        problem = self._clip_retry_problem(shot_id, reason, duration_s, clip_route)
+                            duration_s: int | None = None, clip_route: dict | None = None,
+                            max_paid_retries: int | None = None):
+        # A refusal here is not recorded in the history, so the limit can change for running episodes.
+        problem = retry_limit_problem(max_paid_retries) or self._clip_retry_problem(
+            shot_id, reason, duration_s, clip_route,
+            config.MAX_PAID_RETRIES_PER_SHOT_PER_ROUND if max_paid_retries is None else max_paid_retries)
         if problem:
             raise ApplicationError(f"Cannot retry clip for {shot_id}: {problem}", non_retryable=True)
 
@@ -3344,8 +3368,9 @@ class EpisodeWorkflowV2:
     def g3_clip_lift_limit(self, shot_id: str, n: int) -> int | None:
         """GAP-73 (mirrors GAP-46): the G3_CLIPS per-shot retry limit for the clip of recompose n, or None
         for the default. A recompose that used a GRANTED allowance slot (n > MAX_RECOMPOSES_PER_SHOT) gets
-        exactly ONE extra slot (setting + 1) for its single clip, and only while the shot has a grant not
-        yet spent on a lifted clip. Ungranted recomposes, clip retries and other shots are unaffected."""
+        exactly ONE extra slot (setting + 1; check_round_budget_activity counts it from the episode's own
+        setting) for its single clip, and only while the shot has a grant not yet spent on a lifted clip.
+        Ungranted recomposes, clip retries and other shots are unaffected."""
         grants = int(self.recompose_grants.get(shot_id, 0))
         used = self.g3_clip_lifts.get(shot_id, [])
         if n <= self.MAX_RECOMPOSES_PER_SHOT or n in used or len(used) >= grants:

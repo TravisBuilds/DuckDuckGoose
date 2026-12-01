@@ -258,7 +258,7 @@ async def preflight_validate_episode_activity(
     
     # 8. Validate budget configuration (preflight runs BEFORE budget init)
     # Ensure schema exists and config is valid, but don't query lines that don't exist yet
-    from hfvg.budget import BudgetLedger, effective_line_caps_usd_micros, get_budget_settings
+    from hfvg.budget import BudgetLedger, effective_line_caps_usd_micros
     from hfvg.pricing import micros_to_usd_str
     
     db_path = os.getenv("DATABASE_PATH", "./data/studio.db")
@@ -267,10 +267,13 @@ async def preflight_validate_episode_activity(
     # Ensure budget schema exists (creates tables if needed)
     await ledger.init_db()
     
-    # Validate that the line caps this episode will get (policy for the episode, else the
-    # defaults: BudgetLedger.effective_line_caps_usd_micros) fit within episode cap and stop
-    settings = get_budget_settings()
-    default_total = sum(effective_line_caps_usd_micros(ledger.policy, episode_id).values())
+    # Validate that the line caps this episode will get (its own, else policy for the episode, else
+    # the defaults: BudgetLedger.effective_line_caps_usd_micros) fit within its episode cap and stop
+    settings = await ledger.episode_settings(episode_id)
+    limits = await ledger.episode_limits(episode_id)
+    caps = effective_line_caps_usd_micros(ledger.policy, episode_id)
+    caps.update(limits.line_caps_usd_micros if limits else {})
+    default_total = sum(caps.values())
     
     if default_total > settings.episode_cap_usd_micros:
         problems.append(
