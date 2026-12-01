@@ -25,10 +25,19 @@ from tests.lint_helpers import lint_ok
 from tests.test_ep05_review_gaps import _escalating_review
 from tests.test_moderation_recovery import Harness, _child_result, _until, _wait, dry_env  # noqa: F401
 from tests.test_picture_assembly_round3 import (  # noqa: F401
-    MOVING, TASK_QUEUE, ClipFactory, _write_episode, needs_ffmpeg, no_counter,
+    MOVING,
+    TASK_QUEUE,
+    ClipFactory,
+    _write_episode,
+    needs_ffmpeg,
+    no_counter,
 )
 from tests.test_shot_retry_limit import (
-    _accepted_retry_updates, _mentions, _parked_at_g2, _still_landed, _worker,
+    _accepted_retry_updates,
+    _mentions,
+    _parked_at_g2,
+    _still_landed,
+    _worker,
 )
 
 
@@ -46,6 +55,14 @@ async def _refused(handle, name: str, args: list, update_id: str) -> str | None:
     return None
 
 
+async def _update(handle, name: str, args: list):
+    """An update that must be accepted: a validator refusal fails as an AssertionError (redgreen)."""
+    try:
+        return await handle.execute_update(name, args=args)
+    except WorkflowUpdateFailedError as e:
+        raise AssertionError(f"{name}{args} refused: {e.cause}") from e
+
+
 @pytest.mark.asyncio
 @pytest.mark.timeout(180)
 async def test_retry_shot_runs_under_the_limit_sent_with_it_and_replays_under_any_server_limit(
@@ -57,7 +74,7 @@ async def test_retry_shot_runs_under_the_limit_sent_with_it_and_replays_under_an
             handle = await _parked_at_g2(env, tmp_path, ep)
             # the episode's own limit (3) over the worker's (1)
             for n in (1, 2, 3):
-                result = await handle.execute_update("retry_shot", args=["A01", None, 3])
+                result = await _update(handle, "retry_shot", ["A01", None, 3])
                 assert (result["status"], result["workflow_id"]) == ("queued", f"{ep}-shot-A01-retry{n}"), result
                 await _wait(handle, lambda s: not s["pending_retries"], what=f"retry {n} landed")
                 await _still_landed(env.client, f"{ep}-shot-A01-retry{n}")
@@ -114,7 +131,7 @@ async def test_retry_clip_runs_under_the_limit_sent_with_it_and_replays_under_an
                         and (s["assembly"]["qc"] or {}).get("verdict"), timeout=90, what="edit 1")
 
             async def take(n: int, args: list) -> None:
-                result = await handle.execute_update("retry_clip", args=args)
+                result = await _update(handle, "retry_clip", args)
                 assert result["retry"] == n, result
                 await _child_result(env, f"{ep}-shot-A01-clipretry{n}", timeout=90)
                 await _wait(handle, lambda s: not s["pending_clip_retries"], what=f"clip retry {n} landed")

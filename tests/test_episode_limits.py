@@ -15,6 +15,7 @@ from pathlib import Path
 
 import aiosqlite
 import pytest
+from temporalio.exceptions import ApplicationError
 
 from hfvg.budget import (
     DEFAULT_LINE_CAPS_USD_MICROS,
@@ -60,6 +61,40 @@ async def _lines(db_path: str, episode_id: str) -> dict[str, tuple[int, int]]:
     return {name: (cap, stop) for name, cap, stop in rows}
 
 
+# A surviving mutation must fail on an assertion (redgreen), not on "DID NOT RAISE" or on the
+# ledger's own error: refusals are compared as text, and a call that must go through asserts it did.
+REFUSED = (ValueError, ApplicationError)
+
+
+async def _refusal(call, error: type[Exception] = ValueError) -> str:
+    """The text of the ``error`` a refused call raises ("" when it went through)."""
+    try:
+        await call
+    except error as e:
+        return str(e)
+    return ""
+
+
+async def _accepted(call):
+    """The result of a call that must go through."""
+    try:
+        return await call
+    except REFUSED as e:
+        raise AssertionError(f"refused: {e}") from e
+
+
+def _invalid(set_limits: dict, clear: tuple | list = ()) -> str:
+    """Why a change to the setting is refused: the EpisodeLimitsError text, or the type and text of
+    any other error (a crash is not a refusal); "" when the change is taken."""
+    try:
+        apply_limit_changes(None, set_limits, clear, reserved_lines=(REVISION_LINE,))
+    except EpisodeLimitsError as e:
+        return str(e)
+    except Exception as e:  # noqa: BLE001
+        return f"{type(e).__name__}: {e}"
+    return ""
+
+
 # ------------------------------------------------------------------ the setting itself
 
 def test_settings_are_validated_and_unknown_names_refused():
@@ -89,12 +124,9 @@ def test_settings_are_validated_and_unknown_names_refused():
         ({"balance_max_age_hours": 1000}, "unknown limit"),
     ]
     for setting, message in bad:
-        with pytest.raises(EpisodeLimitsError, match=message):
-            apply_limit_changes(None, setting, reserved_lines=(REVISION_LINE,))
-    with pytest.raises(EpisodeLimitsError, match="both set and cleared"):
-        apply_limit_changes(None, {"stop_percent": 90}, ["stop_percent"])
-    with pytest.raises(EpisodeLimitsError, match="unknown limit"):
-        apply_limit_changes(None, {}, ["episode_cap"])
+        assert message in _invalid(setting), setting
+    assert "both set and cleared" in _invalid({"stop_percent": 90}, ["stop_percent"])
+    assert "unknown limit" in _invalid({}, ["episode_cap"])
 
 
 def test_line_caps_merge_per_line_and_clear_one_or_all():
@@ -121,7 +153,7 @@ async def test_an_episode_without_its_own_limits_runs_under_the_env_defaults(led
 
 
 async def test_one_episodes_own_limits_leave_every_other_episode_on_the_defaults(ledger, server_defaults):
-    result = await ledger.set_episode_limits(OWN, set_limits=BIG, reason=WHY, set_by="admin")
+    result = await _accepted(ledger.set_episode_limits(OWN, set_limits=BIG, reason=WHY, set_by="admin"))
     assert result["changed"] and result["after"] == BIG
     await ledger.init_episode_budget(OWN)
     await ledger.init_episode_budget(OTHER)
@@ -197,17 +229,18 @@ async def test_round_caps_and_paid_retries_per_shot_are_the_episodes_own(ledger)
     for ep in (OWN, OTHER):
         await ledger.init_episode_budget(ep)
     # a $9 clip retry: over the server round stop ($8 of $10), within the episode's ($23.50 of $25)
-    with pytest.raises(RoundBudgetError, match="80% stop"):
-        await ledger.authorize_round_spend(OTHER, ROUND_G3_CLIPS, "A01", "clip-a-c1", 9_000_000, retry_key="c1")
-    await ledger.authorize_round_spend(OWN, ROUND_G3_CLIPS, "A01", "clip-a-c1", 9_000_000, retry_key="c1")
+    assert "80% stop" in await _refusal(ledger.authorize_round_spend(
+        OTHER, ROUND_G3_CLIPS, "A01", "clip-a-c1", 9_000_000, retry_key="c1"), RoundBudgetError)
+    await _accepted(ledger.authorize_round_spend(OWN, ROUND_G3_CLIPS, "A01", "clip-a-c1", 9_000_000, retry_key="c1"))
     # paid retries per shot: the server allows one, this episode three
-    await ledger.authorize_round_spend(OTHER, ROUND_G2_STILLS, "A01", "still-b-r1", 1_000_000, retry_key="r1")
-    with pytest.raises(RoundBudgetError, match=r"max 1 per shot per round"):
-        await ledger.authorize_round_spend(OTHER, ROUND_G2_STILLS, "A01", "still-b-r2", 1_000_000, retry_key="r2")
+    await _accepted(ledger.authorize_round_spend(OTHER, ROUND_G2_STILLS, "A01", "still-b-r1", 1_000_000, retry_key="r1"))
+    assert "max 1 per shot per round" in await _refusal(ledger.authorize_round_spend(
+        OTHER, ROUND_G2_STILLS, "A01", "still-b-r2", 1_000_000, retry_key="r2"), RoundBudgetError)
     for n in (1, 2, 3):
-        await ledger.authorize_round_spend(OWN, ROUND_G2_STILLS, "A01", f"still-a-r{n}", 1_000_000, retry_key=f"r{n}")
-    with pytest.raises(RoundBudgetError, match=r"max 3 per shot per round"):
-        await ledger.authorize_round_spend(OWN, ROUND_G2_STILLS, "A01", "still-a-r4", 1_000_000, retry_key="r4")
+        await _accepted(ledger.authorize_round_spend(
+            OWN, ROUND_G2_STILLS, "A01", f"still-a-r{n}", 1_000_000, retry_key=f"r{n}"))
+    assert "max 3 per shot per round" in await _refusal(ledger.authorize_round_spend(
+        OWN, ROUND_G2_STILLS, "A01", "still-a-r4", 1_000_000, retry_key="r4"), RoundBudgetError)
     status = await ledger.get_round_status(OWN)
     assert (status["round_cap_usd_micros"], status["round_stop_usd_micros"],
             status["max_paid_retries_per_shot_per_round"]) == (25_000_000, 23_500_000, 3)
@@ -250,24 +283,23 @@ async def test_limits_that_the_lines_cannot_take_are_refused_and_nothing_is_writ
     before_lines = await _lines(server_defaults, OWN)
     before = await ledger.get_episode_limits(OWN, history=True)
     # below what the line holds
-    with pytest.raises(ValueError, match="L4_video"):
-        await ledger.set_episode_limits(OWN, set_limits={"line_caps_usd": {"L4_video": "10.00"}}, reason=WHY, set_by="admin")
+    assert "L4_video" in await _refusal(ledger.set_episode_limits(
+        OWN, set_limits={"line_caps_usd": {"L4_video": "10.00"}}, reason=WHY, set_by="admin"))
     # line caps over the episode stop: $4 + $8 + $16 + $40 = $68 > 80% of $80
-    with pytest.raises(ValueError, match="exceeds episode stop"):
-        await ledger.set_episode_limits(OWN, set_limits={"episode_cap_usd": "80.00"}, reason=WHY, set_by="admin")
+    assert "exceeds episode stop" in await _refusal(ledger.set_episode_limits(
+        OWN, set_limits={"episode_cap_usd": "80.00"}, reason=WHY, set_by="admin"))
     # no reason
-    with pytest.raises(EpisodeLimitsError, match="reason"):
-        await ledger.set_episode_limits(OWN, set_limits={"stop_percent": 90}, reason=" ", set_by="admin")
+    assert "reason" in await _refusal(ledger.set_episode_limits(
+        OWN, set_limits={"stop_percent": 90}, reason=" ", set_by="admin"), EpisodeLimitsError)
     assert await _lines(server_defaults, OWN) == before_lines
     assert await ledger.get_episode_limits(OWN, history=True) == before
 
 
 async def test_an_episode_with_no_lines_yet_is_checked_but_has_nothing_to_move(ledger, server_defaults):
-    with pytest.raises(ValueError, match="exceeds episode stop"):
-        await ledger.set_episode_limits(OWN, set_limits={"line_caps_usd": {"L4_video": "30.00"}}, reason=WHY,
-                                        set_by="admin")  # $58 > $48
-    result = await ledger.set_episode_limits(OWN, set_limits={"line_caps_usd": {"L4_video": "30.00"},
-                                                              "episode_cap_usd": "80.00"}, reason=WHY, set_by="admin")
+    assert "exceeds episode stop" in await _refusal(ledger.set_episode_limits(
+        OWN, set_limits={"line_caps_usd": {"L4_video": "30.00"}}, reason=WHY, set_by="admin"))  # $58 > $48
+    result = await _accepted(ledger.set_episode_limits(
+        OWN, set_limits={"line_caps_usd": {"L4_video": "30.00"}, "episode_cap_usd": "80.00"}, reason=WHY, set_by="admin"))
     assert result["lines"] == {"changed": [], "skipped": [], "unchanged": []}
     assert await _lines(server_defaults, OWN) == {}
 
@@ -344,17 +376,19 @@ async def test_a_granted_recompose_clip_gets_one_slot_over_the_episodes_own_limi
     """GAP-73: the workflow sizes the lift from its worker's default (here 1 + 1 = 2); an episode whose own
     limit is 3 gets 4 for that clip, not 3."""
     from temporalio.testing import ActivityEnvironment
+
     from hfvg.activities.studio_generation import check_round_budget_activity
 
     await ledger.set_episode_limits(OWN, set_limits={"max_paid_retries_per_shot_per_round": 3}, reason=WHY,
                                     set_by="admin")
     await ledger.init_episode_budget(OWN)
     for n in (1, 2, 3):
-        await ledger.authorize_round_spend(OWN, ROUND_G3_CLIPS, "A01", f"clip-a-c{n}", 100_000, retry_key=f"c{n}")
+        await _accepted(ledger.authorize_round_spend(OWN, ROUND_G3_CLIPS, "A01", f"clip-a-c{n}", 100_000, retry_key=f"c{n}"))
     run = ActivityEnvironment().run
-    with pytest.raises(Exception, match=r"max 3 per shot per round"):
-        await run(check_round_budget_activity, OWN, ROUND_G3_CLIPS, "A01", "clip-a-v3", "kling", 5.0, "rc3")
-    result = await run(check_round_budget_activity, OWN, ROUND_G3_CLIPS, "A01", "clip-a-v3", "kling", 5.0, "rc3", None, 2)
+    assert "max 3 per shot per round" in await _refusal(
+        run(check_round_budget_activity, OWN, ROUND_G3_CLIPS, "A01", "clip-a-v3", "kling", 5.0, "rc3"), Exception)
+    result = await _accepted(
+        run(check_round_budget_activity, OWN, ROUND_G3_CLIPS, "A01", "clip-a-v3", "kling", 5.0, "rc3", None, 2))
     assert result["authorized"] and result["dry_check"]
 
 
@@ -377,6 +411,7 @@ async def test_the_qc_judge_line_is_sized_with_the_episodes_stop_percent(ledger,
 
 async def test_the_run_report_shows_the_limits_and_where_each_comes_from(ledger, server_defaults, tmp_path, monkeypatch):
     from temporalio.testing import ActivityEnvironment
+
     from hfvg.activities.run_report import generate_run_report
 
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
@@ -390,6 +425,7 @@ async def test_the_run_report_shows_the_limits_and_where_each_comes_from(ledger,
     assert (report["rounds"]["round_cap"], report["rounds"]["round_stop"]) == (25_000_000, 23_500_000)
     assert report["rounds"]["clip_retries"] == {"A01": 3}
     assert report["budget_usd"]["episode_cap"] == 160_000_000
+    assert report["limits"] is not None, "the limits the episode ran under"
     assert report["limits"]["limits"]["stop_percent"] == {"value": 94, "source": "episode", "server_default": 80}
     assert report["limits"]["line_caps_usd"]["L4_video"]["source"] == "episode"
     md = Path(paths["md_path"]).read_text()
@@ -413,6 +449,7 @@ SECRET = "test-secret-episode-limits-0123456789abcdef"
 @pytest.fixture
 def api(server_defaults, monkeypatch):
     from fastapi.testclient import TestClient
+
     import api.main as api_main
     from hfvg.studio_db import init_studio_db
 
@@ -518,6 +555,7 @@ def test_retry_routes_send_the_episodes_own_retry_limit_only_when_it_has_one(api
 
 def test_the_cli_shows_and_sets_an_episodes_limits(server_defaults):
     from click.testing import CliRunner
+
     from hfvg.cli import cli
 
     runner = CliRunner()
@@ -547,6 +585,7 @@ def test_the_cli_shows_and_sets_an_episodes_limits(server_defaults):
 
 def test_the_cli_retry_sends_the_episodes_own_shot_retry_limit(server_defaults, monkeypatch):
     from click.testing import CliRunner
+
     import hfvg.cli as cli_mod
     from tests.test_retry_prompt_preflight import _Client, _Handle
 
