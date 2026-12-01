@@ -3,7 +3,7 @@
 fixtures/replay/cast_revision_resync_refused.json holds a real history recorded on main c6cf8c5 (before
 this change) by scripts/capture_cast_revision_resync_history.py (local Temporal server, the gate tests'
 dry-run harness): A01 has a locked cast character and is approved at G2; the locked words are rewritten
-and resync_shot_plans is refused, as a changed shot_meta was then - a run like ep61opr at G2 when this
+and resync_shot_plans is refused, as a changed shot_meta was then - a run parked at G2 when this
 deploys, the first ``parked_events`` events - then G2 is approved, both clips are made and the run
 completes. Its second parse changed only the locked words, so this code reaches the new branch on replay.
 

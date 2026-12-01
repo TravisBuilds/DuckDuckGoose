@@ -4,7 +4,7 @@ fixtures/replay/recompose_with_flags.json is a real EpisodeWorkflowV2 history re
 scripts/capture_recompose_flags_history.py (local Temporal server, the dry-run harness, real ShotWorkflow
 children, real ffmpeg). A worker on main 76d22d1 (before show profiles) ran the episode to G_FINAL_CUT and a
 recompose of A01 with shot_meta {"count": 2}, rejected at its still: the run is parked at G_FINAL_CUT (the
-first ``parked_events`` events, a run like ep61opr when this deploys). Then the deploy: a worker on the
+first ``parked_events`` events, a run parked there when this deploys). Then the deploy: a worker on the
 show-profile code replayed it and ran a recompose with shot_meta {"count": 1, "flags": ...}, rejected at its
 still; the final cut was approved and the run completed.
 

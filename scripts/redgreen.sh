@@ -4042,7 +4042,7 @@ test_mutation 569 "archived run: rebuild only when the approval is the last run 
     "tests/test_archived_run_state.py::test_rebuilt_from_the_saved_artifacts_when_no_state_was_saved" \
     sed -i 's/^    if any(r\["action"\] in RUN_CHANGING_ACTIONS for r in audit\[approvals\[-1\] + 1:\]):$/    if False:  # MUTATED/'
 
-# 570: the home card reads a purged run's archived state (ep98cle showed "Not started")
+# 570: the home card reads a purged run's archived state (a delivered episode showed "Not started")
 test_mutation 570 "home card: an archived finished run is not 'Not started'" \
     "web/lib/next-step.mjs" \
     "tests/test_web_episode_views.py::test_episode_view_node_tests[next-step.test.mjs]" \

@@ -92,7 +92,7 @@ files to signed-in studio users only (`Cache-Control: private`).
 
 - `cast`: up to 6 entries, a slug or `{character, version}`. The Cast panel's "Who is in each shot"
   writes this (`POST /api/episodes/{id}/cast/shots`), and so does the create wizard. An entry may also
-  name the outfit the character wears in the shot: `{"character": "mara", "outfit": "winter-coat"}`
+  name the outfit the character wears in the shot: `{"character": "mara", "outfit": "rain-jacket"}`
   (optionally with `outfit_version`; [Places and outfits](#in-a-shot)).
 - `allow_text` (optional): `true` lets this shot's stills contain words (a sign, a title card), and
   `false` forbids them even when the kit allows text.
@@ -329,8 +329,8 @@ byte for byte what they were.
 |---|---|---|
 | What it is | where a shot happens | what a character wears in a shot |
 | Sheet views (neutral default) | wide (the main view), medium, detail, another time of day | front (the main view), back, detail |
-| In `shots.json` | `"place": "harbour"` | a cast entry `{"character": "mara", "outfit": "winter-coat"}` |
-| Its words in a still prompt | `Harbour (the setting): <description>; <version details>.` | `Winter coat (outfit): <description>; <version details>, worn by Mara.` |
+| In `shots.json` | `"place": "harbour"` | a cast entry `{"character": "mara", "outfit": "rain-jacket"}` |
+| Its words in a still prompt | `Harbour (the setting): <description>; <version details>.` | `Rain jacket (outfit): <description>; <version details>, worn by Mara.` |
 
 - **Ids.** A place's or outfit's `slug` is unique in its library across characters, places and outfits.
   A place id is also unique across the props library's places, since `shots.json` `place` names

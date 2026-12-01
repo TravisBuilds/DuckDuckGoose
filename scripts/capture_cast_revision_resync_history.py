@@ -11,8 +11,8 @@ directory. A01 has a character whose version 1 is locked:
   1. the episode passes G1; both stills land; A01 is approved at G2;
   2. the locked words of the character are rewritten with the lock hash recomputed over the same
      sheet (what an admin's revise-lock does; that route is not on this commit), and resync_shot_plans
-     is refused, as a changed shot_meta was then (the first ``parked_events`` events: a run like
-     ep61opr at G2 when this deploys);
+     is refused, as a changed shot_meta was then (the first ``parked_events`` events: a run parked
+     at G2 when this deploys);
   3. G2 is approved, both clips are made, the final cut is approved and the run completes.
 Worker identities, the host name and machine paths (also inside the JSON payloads) are replaced (scrub).
 """

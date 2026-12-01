@@ -138,7 +138,7 @@ start checks, and the editor's preview. For a shot with a place or props:
 
 The editor offers both kinds of place in one row, and for each picked character the outfits they may
 wear (linked to them or to nobody); a picked outfit is written into the character's `cast` entry
-(`{"character": "mara", "outfit": "winter-coat"}`). Changing the place drops a `place_version` the
+(`{"character": "mara", "outfit": "rain-jacket"}`). Changing the place drops a `place_version` the
 old place had.
 
 `POST /api/episodes/{id}/shot-plan` takes `{"shots": {"S01": {...changes}}, "note": "..."}`:
@@ -202,8 +202,8 @@ Every route requires a signed-in studio user and follows
 ## Replay safety and runs
 
 - The migration only adds tables. Episodes already on disk have no `props` or `place` keys, so they
-  plan, prompt and lint exactly as before. Archived runs open as they did; ep98cle still opens as
-  finished (`tests/test_archived_run_state.py`).
+  plan, prompt and lint exactly as before. Archived runs open as they did; a delivered run Temporal
+  purged still opens as finished (`tests/test_archived_run_state.py`).
 - `EpisodeWorkflowV2` has these additions:
   - **One new update, `replan_shots`.** Old histories never contain it.
   - **A new refusal in the G1 approval validator** while a re-plan runs. Validators do not run on

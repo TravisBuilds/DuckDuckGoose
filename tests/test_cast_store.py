@@ -370,7 +370,7 @@ def test_a_new_outfit_derives_only_from_a_locked_master():
 
 
 def test_an_outfit_has_the_room_of_a_description():
-    """A full outfit fits (ep61opr's rewritten one runs to about 390 characters): it is written into still
+    """A full outfit fits (a detailed one runs to about 390 characters): it is written into still
     prompts beside the description, never into a clip prompt, and has the same room."""
     character = new_character()
     cid = character["character_id"]

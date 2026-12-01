@@ -3,7 +3,7 @@
 fixtures/replay/g2_judge_fail_and_reapproved.json holds real histories recorded on main c6cf8c5
 (before this change) by scripts/capture_g2_judge_fail_history.py (local Temporal server, the gate
 tests' dry-run harness): A01's still fails the QC judge and its shot ends failed, as a judge's FAIL
-did then; A02's still is rejected at G2 and then approved - a run like ep61opr at G2 when this
+did then; A02's still is rejected at G2 and then approved - a run parked at G2 when this
 deploys, the first ``parked_events`` events - then A01 is retried, G2 is approved, both clips are made
 and the run completes. ``failed_shot`` is the history of A01's failed shot.
 

@@ -84,7 +84,7 @@ doesn't fit, that picture isn't made and the panel says why.
 ## 4. Add an outfit
 
 A locked character can have more outfits. Under the locked look, use **New outfit**: give it a name
-(for example *Winter coat*) and describe the clothes, then **Add the outfit**. Make and lock its
+(for example *Rain jacket*) and describe the clothes, then **Add the outfit**. Make and lock its
 sheet the same way. Outfits are always made from the locked look, never from scene pictures, so the
 face and body stay the same.
 
