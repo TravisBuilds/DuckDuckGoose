@@ -5355,6 +5355,67 @@ test_mutation 785 "qc judges: no judge instruction names a species or a look" \
     "tests/test_qc_any_show.py::test_no_judge_instruction_names_a_species_or_a_look" \
     sed -i 's/^SYSTEM = """You are the quality-control reviewer of a short video episode\. /SYSTEM = """You are the quality-control reviewer of a short animated episode (MUTATED). /'
 
+# 786: the sheet planner plans a new sheet for a locked look whose sheet pictures an admin reopened
+test_mutation 786 "reopened sheet: the planner does not refuse the reopened locked look" \
+    "hfvg/cast_sheets.py" \
+    "tests/test_cast_sheet_reopen.py::test_a_reopen_opens_the_sheet_steps_and_nothing_else" \
+    sed -i 's/^    if version\.get("locked") and not version\.get("sheet_reopen"):$/    if version.get("locked"):  # MUTATED/'
+
+# 787: storing a new sheet picture on a reopened locked look is a sheet step that opens
+test_mutation 787 "reopened sheet: the store takes new sheet pictures on the locked look" \
+    "hfvg/cast_store.py" \
+    "tests/test_cast_sheet_reopen.py::test_a_reopen_opens_the_sheet_steps_and_nothing_else" \
+    sed -i 's/^        if sheet and _reopen(conn, character_id, version)\["sheet_reopen"\]:$/        if False:  # MUTATED/'
+
+# 788: the worker admits a sheet job of a reopened locked look (still refused when not reopened)
+test_mutation 788 "reopened sheet: the worker admits the reopened look's sheet job" \
+    "hfvg/activities/cast_sheet.py" \
+    "tests/test_cast_sheet_reopen.py::test_a_reopen_opens_the_sheet_steps_and_nothing_else" \
+    sed -i 's/^    if version\["locked"\] and not version\["sheet_reopen"\]:$/    if version["locked"]:  # MUTATED/'
+
+# 789: reopening, relocking or restoring a locked look's sheet pictures checks the caller is an admin
+test_mutation 789 "reopened sheet: a caller who is not an admin cannot reopen or relock" \
+    "api/cast_routes.py" \
+    "tests/test_cast_sheet_reopen_api.py::test_behind_the_app_wide_guard_the_routes_refuse_a_caller_that_is_not_an_admin" \
+    sed -i '/^async def _sheet_admin(/,/^    return episode_id, actor$/ s/^    if not is_admin:$/    if False:  # MUTATED/'
+
+# 790: new sheet pictures at G2 do not let a shot change its cast version (or anything in shot_meta)
+test_mutation 790 "sheet refs resync: a cast version-number change stays structural" \
+    "hfvg/plan_resync.py" \
+    "tests/test_cast_sheet_refs_resync.py::test_a_version_number_change_is_still_refused" \
+    sed -i 's/^            if f == "ref_keys" and refs_moved:$/            if f in ("ref_keys", "shot_meta") and refs_moved:  # MUTATED/'
+
+# 791: taking new sheet pictures at G2 is behind its patch: a resync recorded before replays refused
+test_mutation 791 "sheet refs resync: behind g2-resync-cast-sheet-refs-v1 (old histories replay refused)" \
+    "hfvg/workflows/episode_v2.py" \
+    "tests/test_cast_sheet_refs_resync_replay.py::test_on_replay_the_refused_resync_is_refused_again" \
+    sed -i -e 's/^\(            if not swapped\["problems"\] and swapped\["sheet_ref_revisions"\] and \)workflow\.patched($/\1(True or workflow.patched(  # MUTATED/' \
+        -e 's/^\(                    f"{SHEET_REF_RESYNC_PATCH}:{workflow\.current_update_info()\.id}"\)):$/\1)):/'
+
+# 792: the run state leaves the cast's names out of the still flags for who may not see the cast
+test_mutation 792 "episode state: still flags without the cast's names for who may not see the cast" \
+    "api/main.py" \
+    "tests/test_member_studio_reads.py::test_the_run_state_carries_the_still_flags_and_names_the_cast_only_to_who_may_see_it" \
+    sed -i '/^def _still_flags_without_cast(/,/^    return out$/ s/^            row\["old_lock"\] = {\*\*row\["old_lock"\], "characters": None}$/            pass  # MUTATED/'
+
+# 793: an archived sheet picture's file is never removed, also when its character is deleted
+test_mutation 793 "reopened sheet: archived sheet files are kept" \
+    "hfvg/cast_store.py" \
+    "tests/test_cast_sheet_reopen.py::test_a_forced_delete_keeps_the_archived_files" \
+    sed -i 's/^            if img\["status"\] != ARCHIVED:  # an archived sheet picture.s file is never removed$/            if True:  # MUTATED/'
+
+# 794: while reopened, shots keep the archived sheet as their identity refs (not the new pictures)
+test_mutation 794 "reopened sheet: identity refs stay the archived sheet until the relock" \
+    "hfvg/cast_store.py" \
+    "tests/test_cast_sheet_reopen.py::test_shots_plan_with_the_archived_sheet_until_the_new_one_is_locked" \
+    sed -i '/^def locked_sheet(/,/^    return sorted(/ s/^    if version\.get("sheet_reopen"):$/    if False:  # MUTATED/'
+
+# 795: while reopened, the lock is verified against the archived sheet it was made over
+test_mutation 795 "reopened sheet: the lock still verifies against the archived sheet" \
+    "hfvg/cast_store.py" \
+    "tests/test_cast_sheet_reopen.py::test_a_reopen_archives_the_sheet_and_keeps_the_lock_words_and_uploads" \
+    sed -i '/^def _locked_images(/,/^    return / s/^    if not reopen\["sheet_reopen"\]:$/    if True:  # MUTATED/'
+
 # Print final summary (no `set -e` exit here: the results file and the clean-tree check must run)
 if print_summary; then exit_code=0; else exit_code=1; fi
 

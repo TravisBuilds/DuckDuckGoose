@@ -1,6 +1,7 @@
 """Cast library routes: series, characters, versions (outfits), reference uploads, character sheets
 and who is in frame in each shot. Mounted by api/main.py under the same app-wide guard
-(``require_admin_auth``); every route here allows members except revising a locked look (admins only).
+(``require_admin_auth``); every route here allows members except revising a locked look and reopening,
+relocking or restoring its sheet pictures (admins only).
 
 Who may change what (docs/AUTHENTICATION.md): a member's POST under ``/api/episodes/{episode_id}/``
 is checked against the episode's owner before the handler runs (the app-wide guard); a change to a
@@ -257,9 +258,13 @@ def _image_out(image: dict) -> dict:
 
 
 def _character_out(character: dict) -> dict:
+    """Active pictures; while a look's sheet pictures are reopened, also the archived ones still in
+    force (``archived_images``: its identity refs until the new sheet is locked)."""
     versions = []
     for v in character["versions"]:
-        versions.append({**v, "images": [_image_out(i) for i in v["images"] if i["status"] == "active"]})
+        archived = cast_store.locked_sheet(v) if v.get("sheet_reopen") else []
+        versions.append({**v, "images": [_image_out(i) for i in v["images"] if i["status"] == "active"],
+                         "archived_images": [_image_out(i) for i in archived]})
     return {**character, "versions": versions}
 
 
@@ -495,6 +500,15 @@ class LockReviseRequest(BaseModel):
     description: str = Field(..., min_length=1, max_length=cast_store.DESCRIPTION_MAX)
     outfit: str | None = Field(None, max_length=cast_store.OUTFIT_MAX)
     reason: str = Field(..., min_length=1, max_length=cast_store.REASON_MAX)
+
+
+class SheetReasonRequest(BaseModel):
+    # required: a missing or blank reason is a 400 from the store, after the admin check
+    reason: str | None = Field(None, max_length=cast_store.REASON_MAX)
+
+
+class SheetRelockRequest(SheetReasonRequest):
+    allow_placeholder: bool = False
 
 
 class SheetRequest(BaseModel):
@@ -881,6 +895,68 @@ async def revise_cast_lock(episode_id: str, character_id: str, version: int, req
     revised = await _call(cast_store.revise_locked_version, character_id, version, description=request.description,
                           outfit=request.outfit, reason=request.reason, actor=actor, episode_id=episode_id)
     return {"version": revised, "character": _character_out(await _call(cast_store.get_character, character_id))}
+
+
+async def _sheet_admin(episode_id: str, character_id: str, authorization: str | None, cookie: str | None,
+                       refusal: str) -> tuple[str, str]:
+    """(episode id, audit actor) for an admin's change to a locked look's sheet pictures."""
+    episode_id = _episode_id(episode_id)
+    actor, _, is_admin = await _actor(authorization, cookie)
+    if not is_admin:
+        raise HTTPException(status_code=403, detail=refusal)
+    await _refresh_sheet_jobs([await _character_in(await _library(episode_id), character_id)])
+    return episode_id, actor
+
+
+async def _sheet_admin_out(character_id: str, version: dict) -> dict:
+    return {"version": version, "character": _character_out(await _call(cast_store.get_character, character_id))}
+
+
+@router.post("/api/episodes/{episode_id}/cast/{character_id}/versions/{version}/reopen-sheets")
+async def reopen_cast_sheets(episode_id: str, character_id: str, version: int,
+                             request: SheetReasonRequest | None = None, authorization: str | None = Header(None),
+                             studio_admin_token: str | None = Cookie(None)):
+    """Admins only: open the sheet pictures of a locked look to be replaced on the same version, with a
+    reason (cast_store.reopen_sheets). Its pictures are archived, never deleted, and stay its identity
+    refs until relock-sheets; its words, uploads and lock stay. The new sheet is made through the normal
+    estimate, approval and balance gate."""
+    episode_id, actor = await _sheet_admin(episode_id, character_id, authorization, studio_admin_token,
+                                           "Only an admin can reopen the sheets of a locked look")
+    reopened = await _call(cast_store.reopen_sheets, character_id, version, reason=request.reason if request else None,
+                           actor=actor, episode_id=episode_id)
+    return await _sheet_admin_out(character_id, reopened)
+
+
+@router.post("/api/episodes/{episode_id}/cast/{character_id}/versions/{version}/relock-sheets")
+async def relock_cast_sheets(episode_id: str, character_id: str, version: int,
+                             request: SheetRelockRequest | None = None, authorization: str | None = Header(None),
+                             studio_admin_token: str | None = Cookie(None)):
+    """Admins only: lock the new sheet pictures of a reopened look, with a reason
+    (cast_store.relock_sheets): the lock hash is made again over the new sheet and the same words. A run
+    uses the new pictures once its plans are resynced at G2 (POST /api/episodes/{id}/resync-plans).
+    Placeholder sheets can be locked only in dry-run mode."""
+    episode_id, actor = await _sheet_admin(episode_id, character_id, authorization, studio_admin_token,
+                                           "Only an admin can lock the new sheets of a locked look")
+    request = request or SheetRelockRequest()
+    if request.allow_placeholder and not _dry_run():
+        raise HTTPException(status_code=409, detail="Placeholder sheets can be locked only in dry-run mode")
+    relocked = await _call(cast_store.relock_sheets, character_id, version, reason=request.reason, actor=actor,
+                           allow_placeholder=request.allow_placeholder, episode_id=episode_id)
+    return await _sheet_admin_out(character_id, relocked)
+
+
+@router.post("/api/episodes/{episode_id}/cast/{character_id}/versions/{version}/cancel-reopen-sheets")
+async def cancel_reopen_cast_sheets(episode_id: str, character_id: str, version: int,
+                                    request: SheetReasonRequest | None = None,
+                                    authorization: str | None = Header(None),
+                                    studio_admin_token: str | None = Cookie(None)):
+    """Admins only: put a reopened look's archived sheet pictures back in force, with a reason, while no
+    new sheet picture has been made (cast_store.cancel_reopen_sheets)."""
+    episode_id, actor = await _sheet_admin(episode_id, character_id, authorization, studio_admin_token,
+                                           "Only an admin can restore the archived sheets of a locked look")
+    restored = await _call(cast_store.cancel_reopen_sheets, character_id, version,
+                           reason=request.reason if request else None, actor=actor, episode_id=episode_id)
+    return await _sheet_admin_out(character_id, restored)
 
 
 @router.post("/api/episodes/{episode_id}/cast/{character_id}/versions/{version}/images")

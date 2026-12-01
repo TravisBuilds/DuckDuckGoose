@@ -332,6 +332,60 @@ async def test_the_run_state_leaves_out_why_a_picture_was_turned_down_for_who_ma
         assert body["rejection_reasons"] == {"S01": REJECTED_FOR}, ep
 
 
+JUDGED = "QC judge: the mustard raincoat is missing"
+STILL_FLAGS = {
+    "S01": {"workflow_id": f"{EP}-shot-S01", "old_lock": {"shot_id": "S01", "version": 1,
+                                                          "characters": ["Marguerite"], "decided": False}},
+    "S02": {"workflow_id": f"{EP}-shot-S02", "qc_failed": {"shot_id": "S02", "version": 2, "reason": JUDGED,
+                                                           "issues": [JUDGED], "decided": False}},
+}
+NEEDING = {"S01": "its still was made before a cast lock it shows was revised",
+           "S02": "the QC judge failed its still"}
+
+
+def _run_with_still_flags(flags: dict | None = STILL_FLAGS, needing: dict | None = NEEDING):
+    """Each episode run is parked at G2 with S01's still made before a revised lock and S02's failed by
+    the QC judge, both waiting for a person; the flags name the cast and quote the judge."""
+    def handle_for(workflow_id, *_a, **_k):
+        handle = MagicMock()
+        state = {"episode_id": workflow_id, "stage": "stills", "current_gate": "G2_SCENE_STILLS",
+                 "approvals": {"g1_shot_plan": True}, "shots": 2}
+        if flags is not None:
+            state.update(still_flags=copy.deepcopy(flags), stills_needing_decision=dict(needing))
+        handle.query = AsyncMock(return_value=state)
+        handle.describe = AsyncMock(side_effect=RuntimeError("not described in this test"))
+        return handle
+
+    return MagicMock(get_workflow_handle=MagicMock(side_effect=handle_for))
+
+
+async def test_the_run_state_carries_the_still_flags_and_names_the_cast_only_to_who_may_see_it(studio):
+    """GET /api/episodes/{id} answers the run's still flags and the stills waiting for a decision (they
+    were dropped from the response before); like the shot states, without the cast's names and the
+    judge's words for who may not see the episode's cast."""
+    studio.temporal_client = _run_with_still_flags()
+    for who in ("owner", "staff", "admin", "bearer"):
+        body = _client(studio, who).get(f"/api/episodes/{EP}").json()
+        assert (body["still_flags"], body["stills_needing_decision"]) == (STILL_FLAGS, NEEDING), who
+
+    hidden = _client(studio, "other").get(f"/api/episodes/{EP}").json()
+    assert hidden["stills_needing_decision"] == NEEDING
+    assert hidden["still_flags"] == {
+        "S01": {"workflow_id": f"{EP}-shot-S01", "old_lock": {"shot_id": "S01", "version": 1, "characters": None,
+                                                              "decided": False}},
+        "S02": {"workflow_id": f"{EP}-shot-S02", "qc_failed": {"shot_id": "S02", "version": 2, "reason": None,
+                                                               "issues": [], "decided": False}}}
+    assert "Marguerite" not in json.dumps(hidden) and "raincoat" not in json.dumps(hidden)
+
+    for ep in (LEGACY, NO_OWNER):
+        body = _client(studio, "other").get(f"/api/episodes/{ep}").json()
+        assert body["still_flags"]["S01"]["old_lock"]["characters"] == ["Marguerite"], ep
+
+    studio.temporal_client = _run_with_still_flags(None)
+    body = _client(studio, "owner").get(f"/api/episodes/{EP}").json()
+    assert (body["still_flags"], body["stills_needing_decision"]) == ({}, {})
+
+
 CLIP_PLANS = {"S01": {"version": 2, "clip_prompt": "The woman in the mustard raincoat steps onto the bus",
                       "clip_prompt_is_still_prompt": False, "qc_fail_if": ["the raincoat is not mustard"],
                       "resynced": ["clip_prompt"]}}
