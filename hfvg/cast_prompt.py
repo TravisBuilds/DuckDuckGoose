@@ -217,7 +217,8 @@ def cast_entries(shot_meta: dict[str, Any] | None) -> list[dict]:
 
 
 def prop_entries(shot_meta: dict[str, Any] | None) -> list[dict]:
-    """The planned place and props of a shot that carry a clause (shot_meta["props"], place first)."""
+    """The planned place, worn outfits and props of a shot that carry a clause (shot_meta["props"],
+    place first)."""
     return [p for p in ((shot_meta or {}).get("props") or [])
             if isinstance(p, dict) and _one_line(p.get("clause"))]
 
