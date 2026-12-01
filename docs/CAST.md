@@ -203,9 +203,11 @@ revise form in the Cast panel shows for admins only (`can_revise_locks` in the c
   **409**, so a revision never re-blesses a changed sheet. Repeating the current words is refused too.
 - The audit log records each revision (`version_lock_revise`, with the reason, the words, outfit and
   lock hash before and after), and the version lists them in `lock_revisions`.
-- The pictures, the version number and the shots that use the version stay the same. New plans
-  (preflight, the Cast panel, a new run) use the new words. A run keeps the words it planned with
-  until its plans are resynced.
+- A revision changes only the words. The sheet pictures, the version number and the shots that use
+  the version stay the same; replacing the pictures of the same version is a separate admin step
+  ([below](#replacing-the-sheet-pictures-of-a-locked-look-admins)). New plans (preflight, the Cast
+  panel, a new run) use the new words. A run keeps the words it planned with until its plans are
+  resynced.
 
 **A running episode.** At G2, with no still retry or recompose pending, `POST
 /api/episodes/{id}/resync-plans` re-parses the package and takes the revised words: a shot plan
@@ -229,6 +231,56 @@ resync refused before this change stays refused when its history replays. Then:
 
 Resync right after revising. Until then, a still made again uses the words the run planned with,
 while the identity check reads the lock as it is now.
+
+### Replacing the sheet pictures of a locked look (admins)
+
+When the pictures must change too (for example the revised words describe another body), an admin
+replaces them on the same version number: reopen, make the new sheet, relock, and in a running
+episode resync at G2.
+
+1. **Reopen.** `POST /api/episodes/{id}/cast/{character_id}/versions/{version}/reopen-sheets` with a
+   `reason`. The version's sheet pictures (master, turnaround, head sheet) are archived, never
+   deleted: their files stay, `file_in_use` stays true and deleting one is refused. Look options left
+   over are discarded and `sheet_stage` goes back to `none`. The look stays locked with the same
+   `locked_description`, outfit, uploads and `lock_hash`. Refused (409) when the version is not locked,
+   its lock does not verify, it is already reopened, or sheet pictures of it are being made.
+2. **Make the new sheet.** The sheet steps run again (options, pick, turnaround, reject), through the
+   same estimate, approved price and balance gate as any sheet (`sheet/estimate`, `sheet/generate`,
+   `sheet/pick`, `sheet/reject`), by whoever may change the cast. Everything else stays locked: the
+   words, the outfit, uploads and picture deletes (409).
+3. **Relock.** `POST .../relock-sheets` with a `reason`, and `allow_placeholder` only in dry-run (a live
+   request with it is refused with 409). The new sheet must be complete with nothing still being
+   made, and the archived pictures must still verify. `lock_hash` is made again over the new sheet with
+   the same words (`locked_description` does not change). The archived pictures stay archived.
+
+While reopened, the archived sheet is still the look: `identity_images`, `verify_lock`, the planner
+(`plan_cast`) and the shots' identity refs use it, never the pictures being made. The cast views show
+it as `archived_images`, with `sheet_reopen`, `sheet_reopen_at` and `sheet_reopen_by`. Until a new
+sheet picture or option is made, `POST .../cancel-reopen-sheets` with a `reason` puts the archived
+pictures back in force, unchanged.
+
+- Only an admin may reopen, relock or cancel (**403** for members, with no `allow_members` on the
+  routes). A missing reason is **400**.
+- The audit log records `version_sheet_reopen` (reason, lock hash, archived pictures, options
+  discarded), `version_sheet_relock` (reason, lock hash and pictures before and after) and
+  `version_sheet_reopen_cancel`. Deleting a character keeps the files of its archived pictures.
+- In the Cast panel, admins get **Replace the sheet pictures** on a locked look. The sheet steps then
+  show the archived sheet still in use and end at **Lock the new sheet** instead of approve.
+
+**A running episode.** A run keeps the identity pictures it planned with. After the relock, at G2,
+`POST /api/episodes/{id}/resync-plans` takes the new pictures: a shot whose only structural change is
+its cast reference keys (`cast:img:` and `cast:comp:` in `ref_keys`, `refs` and `missing_refs`) is
+accepted when the package's own reference keys (`refs.json`) are identical and every cast entry keeps
+its character, version and name. A clause-only `shot_meta` change (a revision) may come with it. A
+version-number, model, duration or trim change, or a package reference change, is still refused with
+409. Behind the workflow patch `g2-resync-cast-sheet-refs-v1` (one marker per update), so a resync
+refused before this change stays refused when its history replays. Later stills (retry, redo) send the
+new pictures. The resync flags no still and clears no `old_lock` flag; the result lists
+`sheet_ref_revisions` (per shot, the fields before and after), and the run's `resync_log` keeps them.
+
+Before the resync, the API builds the lineups and grid sheets the new pictures need
+(content-addressed, built once), because the workflow's re-parse has one 30-second attempt. When a
+first build still makes the re-parse time out, resync again: what was built stays built.
 
 Sheets use the server's still model (`MODEL_PATH_STILL`, default `xai/grok-imagine-image-2.0`) and only
 when `model_caps.json` lists it as routed by the REST provider. `gpt_image_2` (`mcp_only_not_on_api`)
@@ -317,6 +369,13 @@ Existing settings that apply: `DATA_DIR`, `DATABASE_PATH`, `DRY_RUN`, `MODEL_PAT
 - **Migration** `2026-11-cast-sheet-pose-v1` adds one table, `cast_character_bodies` (a character's
   `body_type` and `sheet_pose`), the same way. A character without a row is `humanoid` with no pose of
   its own, so existing characters and sheet requests made before it are unchanged.
+- **Migration** `2026-11-cast-sheet-reopen-v1` adds one table, `cast_sheet_reopens` (an admin's open
+  replacement of a locked look's sheet pictures and the pictures it archived), the same way. A version
+  without a row is not reopened.
+- **Worker and API together** for the sheet replacement: the API's resync and the worker's
+  `resync_shot_plans` (patch `g2-resync-cast-sheet-refs-v1`) belong together. Replay the live
+  histories against the new worker before the deploy. After a resync took new sheet pictures, do not
+  roll the worker back to a build without the patch (roll forward only).
 - **Rebuild** the `api`, `worker` and `web` images. The worker registers `CastSheetWorkflow` and the
   three sheet activities, so deploy the worker before or with the API, or a sheet request waits in
   the queue until a worker that knows it starts.
