@@ -24,6 +24,7 @@ CONCEPT_FRAME_TABLES = {"concept_frame_sets", "concept_frame_options", "concept_
 KEPT_START_TABLES = {"episode_kept_starts"}
 CHARACTER_BODY_TABLES = {"cast_character_bodies"}
 SHEET_REOPEN_TABLES = {"cast_sheet_reopens"}
+REFERENCE_SHEET_TABLES = {"cast_reference_kinds"}
 
 
 @pytest.fixture(autouse=True)
@@ -121,7 +122,8 @@ async def test_migration_adds_the_universe_tables_and_changes_nothing_that_was_t
     assert data_once == data_after == data_before
     assert {k: v for k, v in schema_after.items() if k in schema_before} == schema_before
     assert {name for name in set(schema_after) - set(schema_before) if not name.startswith("idx_")} == (
-        UNIVERSE_TABLES | CONCEPT_FRAME_TABLES | KEPT_START_TABLES | CHARACTER_BODY_TABLES | SHEET_REOPEN_TABLES)
+        UNIVERSE_TABLES | CONCEPT_FRAME_TABLES | KEPT_START_TABLES | CHARACTER_BODY_TABLES | SHEET_REOPEN_TABLES
+        | REFERENCE_SHEET_TABLES)
     assert schema_once == schema_after
     with sqlite3.connect(db) as conn:
         for version in (UNIVERSE_MIGRATION, UNIVERSE_BOARD_MIGRATION, UNIVERSE_STORY_MIGRATION):

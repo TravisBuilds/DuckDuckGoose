@@ -227,8 +227,8 @@ def attach_to_library(series_id: str, created: dict[str, list[str]], actor: str 
         photos = {r["image_id"]: dict(r) for r in conn.execute(
             "SELECT * FROM universe_photos WHERE series_id = ? AND status = 'active'", (series_id,))}
         owners = {("character", r[1].lower()): r[0] for r in conn.execute(
-            "SELECT character_id, name FROM cast_characters WHERE library_kind = 'series' AND library_id = ?",
-            (series_id,))}
+            "SELECT character_id, name FROM cast_characters WHERE library_kind = 'series' AND library_id = ? AND "
+            f"{cast_store.CHARACTERS_ONLY_SQL}", (series_id,))}
         owners.update({(r[1], r[2].lower()): r[0] for r in conn.execute(
             "SELECT prop_id, kind, name FROM prop_items WHERE library_kind = 'series' AND library_id = ?",
             (series_id,))})
@@ -285,7 +285,8 @@ def checklist_inputs(series_id: str) -> dict:
         profile = world_store._profile_view(series_id, conn.execute(
             "SELECT * FROM series_profiles WHERE series_id = ?", (series_id,)).fetchone())
         characters = [r[0] for r in conn.execute("SELECT name FROM cast_characters WHERE library_kind = 'series' "
-                                                 "AND library_id = ? ORDER BY created_at", (series_id,))]
+                                                 f"AND library_id = ? AND {cast_store.CHARACTERS_ONLY_SQL} "
+                                                 "ORDER BY created_at", (series_id,))]
         things = conn.execute("SELECT kind, name FROM prop_items WHERE library_kind = 'series' AND library_id = ? "
                               "ORDER BY created_at", (series_id,)).fetchall()
     if len(story["body"]) < STORY_MIN_CHARS:

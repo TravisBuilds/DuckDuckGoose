@@ -187,6 +187,67 @@ class BodyPreset:
 
 
 @dataclass(frozen=True)
+class SheetView:
+    """One picture of a place or outfit sheet (hfvg.cast_sheets): its id (the image role is
+    ``view_<id>``; the first view of a sheet is its main view, made as options and picked), its label,
+    the sentence its prompt carries and its aspect ratios (most wanted first)."""
+    id: str
+    label: str
+    text: str
+    aspects: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ReferenceSheet:
+    """How the sheet of one kind of reference asset (a place or an outfit) is made: the lead of a sheet
+    drawn from the description, its views (the first is the main view) and its dry-run picture size."""
+    lead: str
+    views: tuple[SheetView, ...]
+    placeholder: tuple[int, int]
+
+
+REFERENCE_KINDS = ("place", "outfit")
+SHEET_VIEW_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,23}$")
+SHEET_VIEWS_MIN, SHEET_VIEWS_MAX = 2, 6
+SHEET_VIEW_ASPECTS = ("1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9")
+WIDE_ASPECTS = ("16:9", "3:2", "4:3", "1:1")
+TALL_ASPECTS = ("2:3", "3:4", "9:16", "1:1")
+# What a show without its own sheet.place / sheet.outfit gets: views of any place and of any outfit,
+# with no wearer in frame (the cast entry's identity refs carry who wears it).
+NEUTRAL_REFERENCE_SHEETS = {
+    "place": ReferenceSheet(
+        lead="Location design reference.",
+        views=(
+            SheetView("wide", "Wide view",
+                      "A wide establishing view of the whole place at eye level, everything that is always "
+                      "there in view.", WIDE_ASPECTS),
+            SheetView("medium", "Medium view",
+                      "A medium view of the main area of the place, closer in, at eye level.", WIDE_ASPECTS),
+            SheetView("detail", "Detail view",
+                      "A close detail view of the place's characteristic surfaces, materials and fixed "
+                      "objects.", WIDE_ASPECTS),
+            SheetView("other_time", "Another time of day",
+                      "The same wide view of the place at another time of day, with the light that time "
+                      "brings.", WIDE_ASPECTS),
+        ),
+        placeholder=(1152, 768)),
+    "outfit": ReferenceSheet(
+        lead="Wardrobe design reference.",
+        views=(
+            SheetView("front", "Front",
+                      "The complete outfit seen straight from the front, shown on its own without a wearer, "
+                      "the whole outfit in view and centered.", TALL_ASPECTS),
+            SheetView("back", "Back",
+                      "The complete outfit seen from directly behind, shown on its own without a wearer, "
+                      "the whole outfit in view and centered.", TALL_ASPECTS),
+            SheetView("detail", "Detail",
+                      "A close-up of the outfit's materials, fastenings and trims.", ("1:1", "4:3", "3:4")),
+        ),
+        placeholder=(768, 1152)),
+}
+
+
+@dataclass(frozen=True)
 class CastEntry:
     """Show data about one cast slug (all optional)."""
     role: str = ""
@@ -320,6 +381,7 @@ class ShowProfile:
     name: str = ""
     body_presets: dict = field(default_factory=dict)  # id -> BodyPreset
     sheet_lead: str = NEUTRAL_SHEET_LEAD
+    reference_sheets: dict = field(default_factory=dict)  # "place" | "outfit" -> ReferenceSheet (the show's own)
     cast: dict = field(default_factory=dict)  # slug -> CastEntry
     identity_profiles: dict = field(default_factory=dict)  # id -> hfvg.qc.identity.IdentityProfile
     style_note: str = ""
@@ -362,6 +424,13 @@ class ShowProfile:
     def body_preset(self, preset_id: str | None) -> BodyPreset | None:
         return self.body_presets.get(preset_id) if preset_id else None
 
+    def reference_sheet(self, kind: str) -> ReferenceSheet:
+        """The sheet of a place or an outfit: the show's own (``sheet.place`` / ``sheet.outfit``), else
+        the neutral one."""
+        if kind not in REFERENCE_KINDS:
+            raise ValueError(f"unknown reference kind {kind!r}")
+        return self.reference_sheets.get(kind) or NEUTRAL_REFERENCE_SHEETS[kind]
+
     def identity_profile_for(self, slug: str | None):
         entry = self.cast.get(slug) if slug else None
         if entry is None or not entry.identity_profile:
@@ -372,6 +441,7 @@ class ShowProfile:
         """What the show-profile API and the preflight report (JSON-safe; no rule text)."""
         return {"schema": self.schema, "name": self.name, "source": self.source, "digest": self.digest,
                 "body_presets": {k: b.label for k, b in sorted(self.body_presets.items())},
+                "reference_sheets": {k: [v.id for v in self.reference_sheet(k).views] for k in REFERENCE_KINDS},
                 "shot_flags": [f.meta for f in self.shot_flags],
                 "identity_profiles": sorted(self.identity_profiles),
                 "flag_figures": [f.figure_id for f in self.flag_figures],
@@ -818,6 +888,51 @@ def _motion(raw: Any, problems: list[str]) -> tuple[MotionSuggestion, ...]:
     return tuple(out)
 
 
+def _sheet_view(data: Any, where: str, problems: list[str]) -> SheetView:
+    d = _obj(data, where, problems, ("id", "label", "text", "aspects"))
+    vid = _str(d.get("id"), f"{where}.id", problems, required=True)
+    if vid and not SHEET_VIEW_ID_RE.match(vid):
+        problems.append(f"{where}.id {vid!r} must match {SHEET_VIEW_ID_RE.pattern}")
+    text = _str(d.get("text"), f"{where}.text", problems, required=True)
+    if len(text) > 300:
+        problems.append(f"{where}.text is {len(text)} characters; keep it under 300")
+    aspects = _strs(d.get("aspects", list(WIDE_ASPECTS)), f"{where}.aspects", problems, allow_empty=False)
+    bad = [a for a in aspects if a not in SHEET_VIEW_ASPECTS]
+    if bad:
+        problems.append(f"{where}.aspects {bad} are not aspect ratios a sheet uses ({list(SHEET_VIEW_ASPECTS)})")
+    return SheetView(id=vid, label=_str(d.get("label", vid), f"{where}.label", problems, required=True)[:40],
+                     text=text, aspects=aspects)
+
+
+def _reference_sheets(sheet: dict, problems: list[str]) -> dict:
+    """``sheet.place`` and ``sheet.outfit``: {"lead", "views": [{"id", "label", "text", "aspects"}],
+    "placeholder": [w, h]}; a kind the show leaves out gets the neutral sheet (NEUTRAL_REFERENCE_SHEETS)."""
+    out = {}
+    for kind in REFERENCE_KINDS:
+        if sheet.get(kind) is None:
+            continue
+        where = f"sheet.{kind}"
+        d = _obj(sheet[kind], where, problems, ("lead", "views", "placeholder"))
+        neutral = NEUTRAL_REFERENCE_SHEETS[kind]
+        raw_views = d.get("views")
+        if not isinstance(raw_views, list) or not SHEET_VIEWS_MIN <= len(raw_views) <= SHEET_VIEWS_MAX:
+            problems.append(f"{where}.views must be a list of {SHEET_VIEWS_MIN} to {SHEET_VIEWS_MAX} views "
+                            "(the first is the main view)")
+            raw_views = []
+        views = tuple(_sheet_view(v, f"{where}.views[{i}]", problems) for i, v in enumerate(raw_views))
+        ids = [v.id for v in views]
+        if len(set(ids)) != len(ids):
+            problems.append(f"{where}.views ids must be distinct, got {ids}")
+        size = d.get("placeholder", list(neutral.placeholder))
+        if (not isinstance(size, list) or len(size) != 2
+                or any(isinstance(n, bool) or not isinstance(n, int) or not 256 <= n <= 2048 for n in size)):
+            problems.append(f"{where}.placeholder must be [width, height], each 256 to 2048")
+            size = list(neutral.placeholder)
+        out[kind] = ReferenceSheet(lead=_str(d.get("lead", neutral.lead), f"{where}.lead", problems, required=True),
+                                   views=views, placeholder=(size[0], size[1]))
+    return out
+
+
 TOP_KEYS = ("schema", "name", "body_presets", "sheet", "cast", "identity_profiles", "judges", "flag_figures",
             "shot_flags", "beatmap", "lint", "playbook", "motion_suggestions", "plate", "gates", "policy")
 
@@ -835,7 +950,7 @@ def parse_profile(data: Any, *, source: str = "episode", path: str | None = None
         problems.append(f"schema must be {SCHEMA!r}")
     presets = _body_presets(data.get("body_presets"), problems)
     identity_profiles = _identity_profiles(data.get("identity_profiles"), problems)
-    sheet = _obj(data.get("sheet"), "sheet", problems, ("lead",))
+    sheet = _obj(data.get("sheet"), "sheet", problems, ("lead", *REFERENCE_KINDS))
     judges = _obj(data.get("judges"), "judges", problems, ("style_note",))
     plate = _obj(data.get("plate"), "plate", problems, ("scale_reference",))
     gates = _obj(data.get("gates"), "gates", problems, ("policy_file",))
@@ -857,6 +972,7 @@ def parse_profile(data: Any, *, source: str = "episode", path: str | None = None
         name=_str(data.get("name"), "name", problems),
         body_presets=presets,
         sheet_lead=_str(sheet.get("lead", NEUTRAL_SHEET_LEAD), "sheet.lead", problems, required=True),
+        reference_sheets=_reference_sheets(sheet, problems),
         cast=_cast(data.get("cast"), presets, set(identity_profiles), problems),
         identity_profiles=identity_profiles,
         style_note=_str(judges.get("style_note"), "judges.style_note", problems),
@@ -905,7 +1021,11 @@ def profile_dict(profile: ShowProfile) -> dict[str, Any]:
         "name": profile.name,
         "body_presets": {k: {"label": b.label, "frame": b.frame, "head": b.head, "aspects": b.aspects,
                              "placeholder": b.placeholder} for k, b in profile.body_presets.items()},
-        "sheet": {"lead": profile.sheet_lead},
+        "sheet": {"lead": profile.sheet_lead,
+                  **{kind: {"lead": s.lead, "placeholder": s.placeholder,
+                            "views": [{"id": v.id, "label": v.label, "text": v.text, "aspects": v.aspects}
+                                      for v in s.views]}
+                     for kind, s in profile.reference_sheets.items()}},
         "cast": {k: {"role": c.role, "tags": c.tags, "body": c.body, "identity_profile": c.identity_profile}
                  for k, c in profile.cast.items()},
         "identity_profiles": {k: _profile_identity(p) for k, p in profile.identity_profiles.items()},
