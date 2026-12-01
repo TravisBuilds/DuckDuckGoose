@@ -54,6 +54,7 @@ The judges read the shot plan: `shots.json` after the cast planning of [CAST.md]
 | a locked version in `cast` (`locked: true`) | a character whose identity the gate (d) checks |
 | `count` | the number of main characters in frame; those without a cast entry are one group, counted together |
 | `props` and `place` (`shot_meta.props`) | not figures: the counter is told not to count them |
+| an outfit a cast entry wears (`shot_meta.props`, kind `outfit`, with its `wearer`) | not a figure for the counter; for the identity gate (d), the clothes that character should wear in this shot |
 | `qc_fail_if` | the clip conditions (c) |
 
 Any figure in frame that the plan does not declare is **unexpected** when it stands out as a subject
@@ -162,6 +163,14 @@ value) is still accepted, never mixed with `figures`, and needs no plan
 - **Criteria:** the character's lock in the cast library: locked description, sheet images (master,
   turnaround, head) and lock hash. A lock that changed on disk or cannot be read: NEEDS_REVIEW
   without a call.
+- **An outfit in the shot.** When the shot names an outfit the character wears (a cast entry's
+  `outfit`, [CAST.md](CAST.md#places-and-outfits)), the judge is told so with the outfit's planned
+  words (its clause in `shot_meta.props`): "In this shot <Name> wears another outfit than the sheet's:
+  <Outfit> (outfit): <description>, worn by <Name>. Judge the clothes against this outfit, and
+  everything else against the sheet." The `outfit` sign then compares the clothes with
+  that outfit instead of the sheet's; every other sign, the thresholds and the verdict rules stay the
+  same. The outfit is part of the request's cache key (`wardrobe`). A shot that names no outfit gets
+  the instructions and cache key it had before.
 - **Per frame** (the still; for a clip 0.1 s in, the middle and 0.15 s before the end of its real
   duration): one call finds every locked character (found, confidence, the box of the character and
   of its head, or its top part when it has none). A composite of real crops (the sheet images next
