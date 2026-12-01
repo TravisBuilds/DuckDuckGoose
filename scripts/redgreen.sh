@@ -5907,6 +5907,12 @@ test_mutation 885 "gate policy: the budget getters read the first series' episod
     "tests/test_gate_policy_neutral.py::test_the_budget_getters_name_no_default_episode" \
     sed -i 's/^    def get_budget(self, episode: str) -> dict\[str, Any\]:$/    def get_budget(self, episode: str = "ep04") -> dict[str, Any]:  # MUTATED/'
 
+# 886: the replay an operator runs before a worker deploy (docs/SHOW-PROFILE.md, Pins)
+test_mutation 886 "replay_histories: a history that does not replay still exits 0" \
+    "scripts/replay_histories.py" \
+    "tests/test_replay_histories_script.py::test_a_history_that_does_not_replay_fails_the_check" \
+    sed -i 's/^    return 1 if failed else 0$/    return 0  # MUTATED/'
+
 # Print final summary (no `set -e` exit here: the results file and the clean-tree check must run)
 if print_summary; then exit_code=0; else exit_code=1; fi
 

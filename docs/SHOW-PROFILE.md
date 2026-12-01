@@ -164,6 +164,15 @@ same either way (profiles are read in activities, whose results are in the histo
 the activities an in-flight run has still to run on the profile the run started with
 (`tests/test_show_profile_pin_replay.py`).
 
+Before deploying a worker, replay the histories of the runs still open on the live server with the
+code to be deployed, and deploy only when every one replays:
+
+```bash
+temporal workflow list --query 'ExecutionStatus="Running"'
+temporal workflow show --workflow-id <id> --output json > histories/<id>.json
+python scripts/replay_histories.py histories/*.json    # exit 0: every history replays
+```
+
 ## Real people
 
 `policy.real_people` records a show's stance and has one value, `"refuse"`: shows use invented
