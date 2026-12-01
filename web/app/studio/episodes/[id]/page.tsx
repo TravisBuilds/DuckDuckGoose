@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { DEFAULT_EPISODE_CAP_USD_MICROS, formatUsd } from '@/lib/money';
 import { formatLimits, summarizePreflight } from '@/lib/model-limits.mjs';
 import type { ModelView } from '@/lib/model-limits.mjs';
-import type { CastView } from '@/lib/cast.mjs';
+import { referencesOf, type CastView } from '@/lib/cast.mjs';
 import type { ShotPlanView } from '@/lib/props.mjs';
 import { madeWith, type EpisodeUniverse } from '@/lib/world.mjs';
 import {
@@ -633,10 +633,13 @@ export default function EpisodePage({ params }: { params: Promise<{ id: string }
   useEffect(() => {
     setKeptHere(hasStartKeptHere(episodeId));
   }, [episodeId]);
-  // the shot plan picker reloads when the cast it picks from (or its shots' cast) or the props change
+  // the shot plan picker reloads when the cast it picks from (or its shots' cast) or the props change; a
+  // place or an outfit also when it is locked or linked to someone else
   const castKey = useMemo(() => (cast ? JSON.stringify([
     cast.characters.map((c) => [c.slug, c.name, c.default_version]),
     cast.shots?.shots?.map((s) => [s.shot_id, s.cast]),
+    [...referencesOf(cast, 'place'), ...referencesOf(cast, 'outfit')].map((r) => [r.slug, r.name, r.wearer_id ?? null,
+      r.default_version, r.versions.find((v) => v.version === r.default_version)?.lock_hash ?? null]),
   ]) : ''), [cast]);
   const planKey = `${castKey}|${propsChanges}`;
 
