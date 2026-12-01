@@ -5615,6 +5615,159 @@ test_mutation 828 "reconciler: a smoke probe is polled as a still" \
     "tests/test_reconciler.py::TestJobIdPrefixes::test_reconcile_settles_smoke_probes_without_landing_and_skips_an_unknown_job" \
     sed -i 's/args=\[job\["job_id"\], "still" if smoke else job\["job_type"\], job\["episode_id"\]\]/args=[job["job_id"], job["job_type"], job["episode_id"]]/'
 
+# 829-858: per-episode budget and retry limits (docs/EPISODE-LIMITS.md)
+test_mutation 829 "episode limits: a reservation is held to the episode's own cap and stop" \
+    "hfvg/budget.py" \
+    "tests/test_episode_limits.py::test_the_episode_cap_and_stop_are_the_episodes_own_when_reserving" \
+    sed -i '/^    async def reserve(/,/^    async def commit(/ s/^                _limits, settings = await self\._limits_in(db, episode_id)$/                _limits, settings = None, get_budget_settings()  # MUTATED/'
+
+test_mutation 830 "episode limits: a paid retry is checked against the episode's own round cap and per-shot limit" \
+    "hfvg/budget.py" \
+    "tests/test_episode_limits.py::test_round_caps_and_paid_retries_per_shot_are_the_episodes_own" \
+    sed -i '/^    async def authorize_round_spend(/,/^    async def release_round_hold(/ s/^                _limits, settings = await self\._limits_in(db, episode_id)$/                _limits, settings = None, get_budget_settings()  # MUTATED/'
+
+test_mutation 831 "episode limits: the episode's own limits replace the env defaults" \
+    "hfvg/budget.py" \
+    "tests/test_episode_limits.py::test_one_episodes_own_limits_leave_every_other_episode_on_the_defaults" \
+    sed -i 's/^    return replace(settings, \*\*own)$/    return settings  # MUTATED/'
+
+test_mutation 832 "episode limits: the episode's own line caps win over the gate policy and the defaults" \
+    "hfvg/budget.py" \
+    "tests/test_episode_limits.py::test_one_episodes_own_limits_leave_every_other_episode_on_the_defaults" \
+    sed -i 's/^            caps\.update(limits\.line_caps_usd_micros)$/            pass  # MUTATED/'
+
+test_mutation 833 "episode limits: line caps over the episode stop are refused before the lines exist" \
+    "hfvg/budget.py" \
+    "tests/test_episode_limits.py::test_an_episode_with_no_lines_yet_is_checked_but_has_nothing_to_move" \
+    sed -i 's/^                self\._check_line_total(targets, settings)$/                pass  # MUTATED/'
+
+test_mutation 834 "episode limits: new limits move the episode's existing lines" \
+    "hfvg/budget.py" \
+    "tests/test_episode_limits.py::test_setting_limits_moves_the_existing_lines_and_logs_the_change" \
+    sed -i 's/^                if has_lines:$/                if False:  # MUTATED/'
+
+test_mutation 835 "episode limits: a line holding more than its new stop refuses the whole setting" \
+    "hfvg/budget.py" \
+    "tests/test_episode_limits.py::test_limits_that_the_lines_cannot_take_are_refused_and_nothing_is_written" \
+    sed -i 's/reason=f"episode limits: {reason}", strict=True, dry_run=dry_run)$/reason=f"episode limits: {reason}", strict=False, dry_run=dry_run)  # MUTATED/'
+
+test_mutation 836 "episode limits: a dry run through the API writes nothing" \
+    "api/main.py" \
+    "tests/test_episode_limits.py::test_admins_set_and_everyone_reads_an_episodes_limits" \
+    sed -i 's/^            set_by="admin", dry_run=request\.dry_run)$/            set_by="admin", dry_run=False)  # MUTATED/'
+
+test_mutation 837 "episode limits: a dry run stores no setting" \
+    "hfvg/budget.py" \
+    "tests/test_episode_limits.py::test_dry_run_reports_and_writes_nothing" \
+    sed -i -e 's/^                if not dry_run and changed:$/                if changed:  # MUTATED/' \
+        -e '/^    async def set_episode_limits(/,/^    # ------/ s/^                if dry_run:$/                if False:  # MUTATED/'
+
+test_mutation 838 "episode limits: clearing every limit puts the episode back on the defaults" \
+    "hfvg/episode_limits.py" \
+    "tests/test_episode_limits.py::test_clearing_puts_the_episode_back_on_the_defaults" \
+    sed -i 's/^    if after\.is_empty():$/    if False:  # MUTATED/'
+
+test_mutation 839 "episode limits: an unknown name (such as a server-wide balance rule) is refused" \
+    "hfvg/episode_limits.py" \
+    "tests/test_episode_limits.py::test_settings_are_validated_and_unknown_names_refused" \
+    sed -i 's/^    if unknown:$/    if False:  # MUTATED/'
+
+test_mutation 840 "episode limits: a stop percent of 0 is refused" \
+    "hfvg/episode_limits.py" \
+    "tests/test_episode_limits.py::test_settings_are_validated_and_unknown_names_refused" \
+    sed -i 's/^        return _whole(name, value, 1, 100)$/        return _whole(name, value, 0, 100)  # MUTATED/'
+
+test_mutation 841 "episode limits: the revision reserve is not an episode line cap" \
+    "hfvg/episode_limits.py" \
+    "tests/test_episode_limits.py::test_settings_are_validated_and_unknown_names_refused" \
+    sed -i 's/ or not HIGGSFIELD_LINE_RE\.match(line) or line in reserved_lines:$/ or not HIGGSFIELD_LINE_RE.match(line):  # MUTATED/'
+
+test_mutation 842 "episode limits: a granted recompose clip gets one slot over the episode's own limit" \
+    "hfvg/activities/studio_generation.py" \
+    "tests/test_episode_limits.py::test_a_granted_recompose_clip_gets_one_slot_over_the_episodes_own_limit" \
+    sed -i 's/^        retry_limit = max(retry_limit, own + 1)$/        retry_limit = retry_limit  # MUTATED/'
+
+test_mutation 843 "episode limits: moderation retries count against the episode's own paid retry limit" \
+    "hfvg/activities/moderation_recovery.py" \
+    "tests/test_episode_limits.py::test_moderation_retries_use_the_episodes_own_paid_retry_limit" \
+    sed -i 's/^    settings = await BudgetLedger(request\["db_path"\])\.episode_settings(request\["episode_id"\])$/    settings = __import__("hfvg.budget", fromlist=["get_budget_settings"]).get_budget_settings()  # MUTATED/'
+
+test_mutation 844 "episode limits: preflight checks the line caps against the episode's own cap and stop" \
+    "hfvg/activities/preflight.py" \
+    "tests/test_episode_limits.py::test_preflight_checks_the_episodes_own_line_caps_against_its_own_stop" \
+    sed -i 's/^    settings = await ledger\.episode_settings(episode_id)$/    settings = __import__("hfvg.budget", fromlist=["get_budget_settings"]).get_budget_settings()  # MUTATED/'
+
+test_mutation 845 "episode limits: preflight checks the episode's own line caps" \
+    "hfvg/activities/preflight.py" \
+    "tests/test_episode_limits.py::test_preflight_checks_the_episodes_own_line_caps_against_its_own_stop" \
+    sed -i 's/^    caps\.update(limits\.line_caps_usd_micros if limits else {})$/    pass  # MUTATED/'
+
+test_mutation 846 "run report: the paid retry limit is the episode's (ledger), not the worker's" \
+    "hfvg/activities/run_report.py" \
+    "tests/test_episode_limits.py::test_the_run_report_shows_the_limits_and_where_each_comes_from" \
+    sed -i -e 's/^    rounds = {k: v for k, v in (round_stats or {})\.items() if k != "max_paid_retries_per_shot_per_round"}$/    rounds = dict(figures["rounds"] or {})  # MUTATED/' \
+        -e 's/^    rounds\.update(figures\["rounds"\] or {})$/    rounds.update(round_stats or {})  # MUTATED/'
+
+test_mutation 847 "run report: the limits the episode ran under are in the report" \
+    "hfvg/activities/run_report.py" \
+    "tests/test_episode_limits.py::test_the_run_report_shows_the_limits_and_where_each_comes_from" \
+    sed -i 's/^        limits=figures\["limits"\],$/        limits=None,  # MUTATED/'
+
+test_mutation 848 "run report: an episode's own limit shows the server default next to it" \
+    "hfvg/run_report.py" \
+    "tests/test_episode_limits.py::test_the_run_report_shows_the_limits_and_where_each_comes_from" \
+    sed -i 's/^        if limit\.get("source") == "episode":$/        if False:  # MUTATED/'
+
+test_mutation 849 "retry_shot: the validator applies the episode's own limit sent with the update" \
+    "hfvg/workflows/episode_v2.py" \
+    "tests/test_episode_limits_workflow.py::test_retry_shot_runs_under_the_limit_sent_with_it_and_replays_under_any_server_limit" \
+    sed -i 's/^            shot_id, prompt_append, config\.MAX_SHOT_RETRIES if max_retries is None else max_retries)$/            shot_id, prompt_append, config.MAX_SHOT_RETRIES)  # MUTATED/'
+
+test_mutation 850 "retry_shot: a sent limit that is not a whole number from 0 to 20 is refused" \
+    "hfvg/workflows/episode_v2.py" \
+    "tests/test_episode_limits_workflow.py::test_retry_shot_runs_under_the_limit_sent_with_it_and_replays_under_any_server_limit" \
+    sed -i 's/^        problem = retry_limit_problem(max_retries)$/        problem = None  # MUTATED/'
+
+test_mutation 851 "retry_clip: the validator applies the episode's own limit sent with the update" \
+    "hfvg/workflows/episode_v2.py" \
+    "tests/test_episode_limits_workflow.py::test_retry_clip_runs_under_the_limit_sent_with_it_and_replays_under_any_server_limit" \
+    sed -i 's/^            config\.MAX_PAID_RETRIES_PER_SHOT_PER_ROUND if max_paid_retries is None else max_paid_retries)$/            config.MAX_PAID_RETRIES_PER_SHOT_PER_ROUND)  # MUTATED/'
+
+test_mutation 852 "retry_clip: a recorded clip retry replays whatever the server limit is later" \
+    "hfvg/workflows/episode_v2.py" \
+    "tests/test_episode_limits_workflow.py::test_retry_clip_runs_under_the_limit_sent_with_it_and_replays_under_any_server_limit" \
+    sed -i 's/^        problem = self\._clip_retry_problem(shot_id, reason, duration_s, clip_route)$/        problem = self._clip_retry_problem(shot_id, reason, duration_s, clip_route, config.MAX_PAID_RETRIES_PER_SHOT_PER_ROUND if max_paid_retries is None else max_paid_retries)  # MUTATED/'
+
+test_mutation 853 "API: retry-clip sends the episode's own paid retry limit" \
+    "api/main.py" \
+    "tests/test_episode_limits.py::test_retry_routes_send_the_episodes_own_retry_limit_only_when_it_has_one" \
+    sed -i 's/^    own_limit = await _episode_retry_limit(episode_id, "max_paid_retries_per_shot_per_round")$/    own_limit = None  # MUTATED/'
+
+test_mutation 854 "API: a still retry sends the episode's own shot retry limit" \
+    "api/main.py" \
+    "tests/test_episode_limits.py::test_retry_routes_send_the_episodes_own_retry_limit_only_when_it_has_one" \
+    sed -i 's/^            own_limit = await _episode_retry_limit(episode_id, "max_shot_retries")$/            own_limit = None  # MUTATED/'
+
+test_mutation 855 "CLI: retry-shot sends the episode's own shot retry limit" \
+    "hfvg/cli.py" \
+    "tests/test_episode_limits.py::test_the_cli_retry_sends_the_episodes_own_shot_retry_limit" \
+    sed -i 's/^        own_limit = limits\.max_shot_retries if limits else None$/        own_limit = None  # MUTATED/'
+
+test_mutation 856 "episode limits: round status reports the episode's own round cap and paid retry limit" \
+    "hfvg/budget.py" \
+    "tests/test_episode_limits.py::test_round_caps_and_paid_retries_per_shot_are_the_episodes_own" \
+    sed -i 's/^        settings = await self\.episode_settings(episode_id)$/        settings = get_budget_settings()  # MUTATED/'
+
+test_mutation 857 "episode limits: the budget summary reports the episode's own cap, stop and round cap" \
+    "hfvg/budget.py" \
+    "tests/test_episode_limits.py::test_one_episodes_own_limits_leave_every_other_episode_on_the_defaults" \
+    sed -i '/^    async def get_episode_summary(/,$ s/^            limits, settings = await self\._limits_in(db, episode_id)$/            limits, settings = None, get_budget_settings()  # MUTATED/'
+
+test_mutation 858 "QC judge line: sized with the episode's own stop percent" \
+    "hfvg/qc/judges.py" \
+    "tests/test_episode_limits.py::test_the_qc_judge_line_is_sized_with_the_episodes_stop_percent" \
+    sed -i 's/^        percent = (await ledger\.episode_settings(episode_id))\.stop_percent$/        percent = 80  # MUTATED/'
+
 # Print final summary (no `set -e` exit here: the results file and the clean-tree check must run)
 if print_summary; then exit_code=0; else exit_code=1; fi
 
