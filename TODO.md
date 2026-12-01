@@ -1,4 +1,4 @@
-# Studio Console Ep04 Implementation TODO
+# Studio Console Implementation TODO
 
 ## 1. Dependencies & Imports ✅
 - [ ] Keep httpx (already in deps, not aiohttp)
@@ -41,7 +41,7 @@
 
 ## 7. Beatmap Parser
 - [ ] Upload endpoint parses BEATMAP into shots table
-- [ ] Verify 31 shots for Ep04
+- [ ] Verify every shot of the beat map is parsed
 
 ## 8. Database Schema
 - [ ] shots table
@@ -70,7 +70,7 @@
 - [ ] Start worker
 - [ ] Start API
 - [ ] Start web
-- [ ] Upload Ep04 beatmap (31 shots)
+- [ ] Upload an episode's beatmap
 - [ ] Run canary (dry run)
 - [ ] Screenshots: home, episode overview, still strip, clip review, approvals, budget, audit, canary
 

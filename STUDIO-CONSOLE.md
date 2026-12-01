@@ -1,6 +1,6 @@
 # Studio Console Implementation Status
 
-This document tracks the implementation of the studio console for Episode 4 production.
+This document tracks the implementation of the studio console for episode production.
 
 ## ✅ What's Built (MVP)
 
@@ -67,7 +67,7 @@ This document tracks the implementation of the studio console for Episode 4 prod
 
 ## 🚧 What Needs Implementation
 
-### Critical for Ep04 Dry Run
+### Critical for the First Dry Run
 
 1. **Real Vision Judge**: done, off by default (`HFVG_QC_JUDGES_ENABLED`,
    [docs/QC-JUDGES.md](docs/QC-JUDGES.md))
@@ -80,25 +80,24 @@ This document tracks the implementation of the studio console for Episode 4 prod
    - Parse BEATMAP.md → shots
    - Load CONTINUITY.md, CREDIT-PLAN.md
    - Store in `./data/episodes/{episode_id}/`
-   - See attached files: `BEATMAP_dd05.md`, `CREDIT-PLAN_4753.md`
 
 3. **Shot Status Tracking**
    - Link ShotWorkflow results to episode state
    - Track: prompt → still generation → still QC → clip generation → clip QC
    - Store media URLs (or paths for dry-run)
-   - QC results per shot (duck identity, motion check)
+   - QC results per shot (identity, motion check)
    - Retry count per shot
 
 4. **Still Strip Review UI**
    - Grid of all stills for G2.12 approval
    - Show QC verdicts: PASS/WATCH/FAIL with reasons
-   - Duck identity results per still
+   - Identity results per still
    - Approve/Reject + note
 
 5. **Clip Review UI**
    - List of clips for G4.09 picture lock
    - G4.10 motion check results (mean_fd, peak_fd, PASS/WATCH/FAIL)
-   - Duck identity results per clip
+   - Identity results per clip
    - Retry mechanism
 
 6. **Canary Action** (`POST /api/episodes/{id}/canary`)
@@ -197,12 +196,12 @@ Already implemented in `hfvg/ledger.py`:
 - [ ] Start Temporal worker: `python -m hfvg.worker`
 - [ ] Start API: `python api/main.py`
 - [ ] Start console: `cd web && npm run dev`
-- [ ] Upload Ep04 BEATMAP.md via console
-- [ ] Initialize episode budget: `BudgetLedger.init_episode_budget('ep04')`
+- [ ] Upload an episode's BEATMAP.md via console
+- [ ] Initialize episode budget: `BudgetLedger.init_episode_budget('<episode_id>')`
 
 ### Dry Run Test
 
-- [ ] Load beat map (31 shots visible)
+- [ ] Load beat map (every shot visible)
 - [ ] Approve G1.01 pitch pick
 - [ ] Approve G1.03 beatmap
 - [ ] Approve G1.08 credit plan
@@ -226,24 +225,14 @@ Already implemented in `hfvg/ledger.py`:
 - [ ] Judge missing (escalates, never passes)
 - [ ] G4.10 motion fail (blocks clip, shows in console)
 
-## 🎯 Episode 4 Budget
+## 🎯 Episode Budget
 
-From `CREDIT-PLAN_4753.md`:
+Every episode runs on the server defaults (`EPISODE_CAP_USD` $60.00, `EPISODE_STOP_PERCENT` 80,
+`ROUND_CAP_USD` $10.00, its budget lines from the gate policy or the default line caps) unless it has
+its own limits, set as episode data by an admin ([docs/EPISODE-LIMITS.md](docs/EPISODE-LIMITS.md)).
 
-**Higgsfield** (all Kling 3.0 Pro):
-- L1 refs: 91 / 96 stop / 120 cap
-- L2 drafts: 87.5 / 80 stop / 100 cap ⚠️
-- L3 final stills: 227.5 / 184 stop / 230 cap ⚠️
-- L4 video: 229.4 / 240 stop / 300 cap
-- L6 reserve: 250 / 200 stop / 250 cap
-- **Total**: 885.4 with reserve / 1,000 target / 1,250 cap
-
-**ElevenLabs** (deferred after picture lock):
-- 3,500 / 4,000 cap
-
-**Cloud API Hard Cap**: $60 (covers Higgsfield 1,250 cr + OpenAI vision + buffer)
-
-⚠️ **L2 and L3 planned totals sit above their 80% stops**. These are report points per BEATMAP §8. GC.06 line move report to Owner required.
+⚠️ **A credit plan whose planned line total sits above that line's stop is a report point**: GC.06 line
+move report to Owner required.
 
 ## 📝 Decisions Needed from Owner
 
@@ -262,16 +251,16 @@ From `CREDIT-PLAN_4753.md`:
 5. Enforce live mode + G1.08 before paid generation
 6. Add audit trail logging
 7. Implement episode data upload
-8. Full dry-run test with Ep04 data
+8. Full dry-run test with an episode's data
 9. Screenshots of console in action
 10. Update PR with verification checklist results
 
 ## 📚 References
 
-- **HARNESS-GATES v1.1**: `examples/demo/HARNESS-GATES.json`
+- **Gate policy**: `examples/neutral/HARNESS-GATES.json`, the default project's ([docs/GATE-POLICY.md](docs/GATE-POLICY.md))
 - **Episode Parser**: `hfvg/episode_parser.py`
 - **Workflow**: `hfvg/workflows/episode_v2.py`
 - **Budget Ledger**: `hfvg/budget.py`
 - **QC Gates**: `hfvg/qc/`
 - **API Docs**: `api/README.md`
-- **Ep04 Beat Map**: Upload required (31 shots, 120s, all Kling)
+- **Beat map**: each episode's `BEATMAP.md`, uploaded (not committed)
