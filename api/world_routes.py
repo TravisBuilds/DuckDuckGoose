@@ -255,10 +255,10 @@ def _world_card(series: dict, summary: dict, can_edit: bool, owner_names: dict, 
 
 
 def _primary_image(character: dict) -> dict | None:
-    """The picture that stands for a character: its default version's master, else its main upload,
-    else its first picture."""
+    """The picture that stands for a character: its default version's master (the one its lock still
+    covers while its sheet pictures are reopened), else its main upload, else its first picture."""
     version = next((v for v in character["versions"] if v["version"] == character["default_version"]), None)
-    images = (version or {}).get("images") or []
+    images = [*((version or {}).get("archived_images") or []), *((version or {}).get("images") or [])]
     pick = (next((i for i in images if i["role"] == cast_store.MASTER_ROLE), None)
             or next((i for i in images if i.get("is_primary")), None) or (images[0] if images else None))
     return {"image_id": pick["image_id"], "url": pick["url"], "thumb_url": pick["thumb_url"]} if pick else None
@@ -1335,7 +1335,9 @@ async def draft_universe(world_id: str, vo_mode: str | None, authorization: str 
 def _version_entry(character: dict, number: int) -> dict:
     version = next((v for v in character["versions"] if v["version"] == number), None)
     locked = [v["version"] for v in character["versions"] if v["locked"]]
-    images = [cast_api._image_out(i) for i in (version or {}).get("images") or [] if i["status"] == "active"]
+    in_force = cast_store.locked_sheet(version) if version and version.get("sheet_reopen") else []
+    images = [cast_api._image_out(i) for i in
+              [*in_force, *(i for i in (version or {}).get("images") or [] if i["status"] == "active")]]
     pick = (next((i for i in images if i["role"] == cast_store.MASTER_ROLE), None)
             or next((i for i in images if i.get("is_primary")), None) or (images[0] if images else None))
     return {"character_id": character["character_id"], "slug": character["slug"], "name": character["name"],

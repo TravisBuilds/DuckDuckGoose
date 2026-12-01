@@ -11,7 +11,10 @@ character's ``slug`` (unique per library).
 
 Locked versions (approved character sheets) are immutable: no uploads, no sheet changes, no image
 deletion; the lock records a content hash over the character snapshot and the sheet image hashes,
-and :func:`verify_lock` re-checks it (and the files on disk) before a locked sheet is used.
+and :func:`verify_lock` re-checks it (and the files on disk) before a locked sheet is used. Only an
+admin may replace the sheet pictures of a locked look (:func:`reopen_sheets`, :func:`relock_sheets`):
+the old pictures are archived, never deleted, and stay the look's identity refs (and what its lock
+hash covers) until the new sheet is locked; its words, uploads and the lock itself stay.
 
 Sync sqlite3: the planner runs inside activities and the API calls these through a worker thread.
 """
@@ -56,6 +59,12 @@ LABEL_MAX = 60
 REASON_MAX = 300
 POSE_MAX = 200
 LOCK_REVISE_ACTION = "version_lock_revise"
+SHEET_REOPEN_ACTION = "version_sheet_reopen"
+SHEET_RELOCK_ACTION = "version_sheet_relock"
+SHEET_REOPEN_CANCEL_ACTION = "version_sheet_reopen_cancel"
+# The status of a locked sheet picture an admin's reopen replaced: kept (row and file), never deleted
+# or reused, and still what the lock hash covers until the sheet is locked again.
+ARCHIVED = "archived"
 
 # How a character's body is built; its sheet pictures are framed for it (hfvg.cast_sheets). A
 # character's own sheet pose, when it has one, replaces the body type's pose. These are the built-in
@@ -164,11 +173,12 @@ def _env_int(name: str, default: int) -> int:
 
 @contextmanager
 def connect(path: str | None = None) -> Iterator[sqlite3.Connection]:
-    """A connection with the cast, props, universe, concept frame, kept start and character body tables
-    present (the migrations run if this DB never had them)."""
+    """A connection with the cast, props, universe, concept frame, kept start, character body and sheet
+    reopen tables present (the migrations run if this DB never had them)."""
     from hfvg.migrations import (
         apply_cast_library_sync,
         apply_cast_sheet_pose_sync,
+        apply_cast_sheet_reopen_sync,
         apply_concept_frames_sync,
         apply_kept_starts_sync,
         apply_props_library_sync,
@@ -190,6 +200,7 @@ def connect(path: str | None = None) -> Iterator[sqlite3.Connection]:
         apply_concept_frames_sync(conn)
         apply_kept_starts_sync(conn)
         apply_cast_sheet_pose_sync(conn)
+        apply_cast_sheet_reopen_sync(conn)
         yield conn
     finally:
         conn.close()
@@ -356,6 +367,23 @@ def _version_row(conn, character_id: str, version: int) -> sqlite3.Row:
     if not row:
         raise CastNotFound(f"Version {version} of character {character_id} not found")
     return row
+
+
+def _reopen_view(row: sqlite3.Row | dict | None) -> dict:
+    """A version's reopen state (cast_sheet_reopens row, or none: not reopened)."""
+    if not row or not row["sheet_reopen"]:
+        return {"sheet_reopen": False, "sheet_reopen_at": None, "sheet_reopen_by": None, "sheet_reopen_images": []}
+    try:
+        archived = [str(i) for i in json.loads(row["archived_images"] or "[]")]
+    except ValueError:
+        archived = []
+    return {"sheet_reopen": True, "sheet_reopen_at": row["reopened_at"], "sheet_reopen_by": row["reopened_by"],
+            "sheet_reopen_images": archived}
+
+
+def _reopen(conn, character_id: str, version: int) -> dict:
+    return _reopen_view(conn.execute("SELECT * FROM cast_sheet_reopens WHERE character_id = ? AND version = ?",
+                                     (character_id, version)).fetchone())
 
 
 def _unique_slug(conn, kind: str, library_id: str, wanted: str) -> str:
@@ -576,8 +604,9 @@ def delete_character(character_id: str, actor: str | None = None, *, force: bool
                                "are protected and cannot be deleted")
         if locked and not reason.strip():
             raise CastError("A reason is required to remove a character with locked sheets")
-        images = conn.execute("SELECT image_id, sha256, ext FROM cast_images WHERE character_id = ?",
+        images = conn.execute("SELECT image_id, sha256, ext, status FROM cast_images WHERE character_id = ?",
                               (character_id,)).fetchall()
+        archived = [i["image_id"] for i in images if i["status"] == ARCHIVED]
         with _tx(conn):
             conn.execute("DELETE FROM cast_images WHERE character_id = ?", (character_id,))
             conn.execute("DELETE FROM cast_versions WHERE character_id = ?", (character_id,))
@@ -585,13 +614,16 @@ def delete_character(character_id: str, actor: str | None = None, *, force: bool
                          (character_id,))
             conn.execute("DELETE FROM character_voices WHERE character_id = ?", (character_id,))
             conn.execute("DELETE FROM cast_character_bodies WHERE character_id = ?", (character_id,))
+            conn.execute("DELETE FROM cast_sheet_reopens WHERE character_id = ?", (character_id,))
             conn.execute("DELETE FROM cast_characters WHERE character_id = ?", (character_id,))
             audit(conn, actor, "character_delete_forced" if locked else "character_delete", episode_id=episode_id,
                   character_id=character_id,
                   details={"slug": row["slug"], "name": row["name"], "images": len(images),
-                           **({"reason": reason.strip(), "locked_versions": locked} if locked else {})})
+                           **({"reason": reason.strip(), "locked_versions": locked} if locked else {}),
+                           **({"archived_files_kept": archived} if archived else {})})
         for img in images:
-            _remove_unreferenced_file(conn, img["sha256"], img["ext"])
+            if img["status"] != ARCHIVED:  # an archived sheet picture's file is never removed
+                _remove_unreferenced_file(conn, img["sha256"], img["ext"])
     return {"deleted": character_id, "images_removed": len(images)}
 
 
@@ -612,6 +644,8 @@ def get_character(character_id: str) -> dict:
                               (character_id,)).fetchall()
         jobs = conn.execute("SELECT * FROM cast_sheet_jobs WHERE character_id = ? ORDER BY created_at, job_id",
                             (character_id,)).fetchall()
+        reopens = {r["version"]: r for r in conn.execute("SELECT * FROM cast_sheet_reopens WHERE character_id = ?",
+                                                          (character_id,))}
         revisions = _lock_revisions(conn, character_id)
         body = _body(conn, character_id)
     out = {**dict(row), **body}
@@ -619,6 +653,7 @@ def get_character(character_id: str) -> dict:
     for v in versions:
         vd = dict(v)
         vd["locked"] = bool(vd["locked"])
+        vd.update(_reopen_view(reopens.get(v["version"])))
         vd["images"] = [_image_view(dict(i)) for i in images if i["version"] == v["version"]]
         vd["sheet_jobs"] = [dict(j) for j in jobs if j["version"] == v["version"]]
         vd["lock_revisions"] = [r for r in revisions if r.get("version") == v["version"]]
@@ -669,8 +704,7 @@ def create_version(character_id: str, *, label: str = "", outfit: str = "", deri
             if not src["locked"]:
                 raise CastConflict(f"Version {derive_from_version} is not locked yet; a new outfit is derived "
                                    "from a locked (approved) character sheet")
-            if not conn.execute("SELECT 1 FROM cast_images WHERE character_id = ? AND version = ? AND role = ? "
-                                "AND status = 'active'", (character_id, int(derive_from_version), MASTER_ROLE)).fetchone():
+            if not any(i["role"] == MASTER_ROLE for i in _locked_images(conn, character_id, int(derive_from_version))):
                 raise CastConflict(f"Version {derive_from_version} has no locked master image to derive from")
         n = conn.execute("SELECT COALESCE(MAX(version), 0) + 1 FROM cast_versions WHERE character_id = ?",
                          (character_id,)).fetchone()[0]
@@ -711,9 +745,13 @@ def update_version(character_id: str, version: int, *, label: str | None = None,
     return get_version(character_id, version)
 
 
-def _require_unlocked(conn, character_id: str, version: int) -> sqlite3.Row:
+def _require_unlocked(conn, character_id: str, version: int, *, sheet: bool = False) -> sqlite3.Row:
+    """The version row when it may change. A locked version refuses, except a sheet step (``sheet``)
+    while an admin has reopened its sheet pictures (reopen_sheets): its words, uploads and lock stay."""
     row = _version_row(conn, character_id, version)
     if row["locked"]:
+        if sheet and _reopen(conn, character_id, version)["sheet_reopen"]:
+            return row
         raise CastConflict(f"Version {version} is locked (approved); locked character sheets cannot be changed. "
                            "Create a new version for a new outfit.")
     return row
@@ -833,10 +871,14 @@ def ensure_thumb(sha256: str, ext: str) -> Path:
 def _store_image(conn, character_id: str, version: int, data: bytes, info: dict, *, role: str, source: str,
                  actor: str | None, filename: str | None = None, attestation: dict | None = None,
                  job_id: str | None = None, placeholder: bool = False, primary: bool = False) -> tuple[str, bool]:
-    """(image_id, created). The same bytes for the same version return the existing row."""
+    """(image_id, created). The same bytes for the same version return the existing row; an archived
+    sheet picture is never made active again."""
     existing = conn.execute("SELECT image_id, status FROM cast_images WHERE character_id = ? AND version = ? "
                             "AND sha256 = ?", (character_id, version, info["sha256"])).fetchone()
     if existing:
+        if existing["status"] == ARCHIVED:
+            raise CastConflict("This picture is one of the archived sheet pictures of this look; archived "
+                               "pictures stay archived, so make a new one")
         if existing["status"] != "active":
             conn.execute("UPDATE cast_images SET status = 'active', role = ? WHERE image_id = ?",
                          (role, existing["image_id"]))
@@ -894,8 +936,9 @@ def _upload_details(version: int, info: dict, filename: str | None, attestation:
 
 def add_generated_image(character_id: str, version: int, data: bytes, *, role: str, job_id: str,
                         placeholder: bool, actor: str | None = None, episode_id: str | None = None) -> dict:
-    """Store a generated sheet image (refused once the version is locked). Master options keep
-    accumulating; a sheet view replaces the earlier image of the same view."""
+    """Store a generated sheet image (refused once the version is locked, unless an admin reopened its
+    sheet pictures). Master options keep accumulating; a sheet view replaces the earlier active image
+    of the same view (an archived one stays as it is)."""
     if role not in (OPTION_ROLE, *TURNAROUND_ROLES, HEAD_ROLE, MASTER_ROLE):
         raise CastError(f"Unknown sheet image role {role!r}")
     # paid output is already spent: the same floor as the ref QC (>= 256 px), not the upload minimum
@@ -903,7 +946,11 @@ def add_generated_image(character_id: str, version: int, data: bytes, *, role: s
     with connect() as conn:
         with _tx(conn):
             _character_row(conn, character_id)
-            _require_unlocked(conn, character_id, version)
+            if _require_unlocked(conn, character_id, version, sheet=True)["locked"]:
+                planned = conn.execute("SELECT created_at FROM cast_sheet_jobs WHERE job_id = ?", (job_id,)).fetchone()
+                if planned and planned["created_at"] < _reopen(conn, character_id, version)["sheet_reopen_at"]:
+                    raise CastConflict(f"Sheet job {job_id} was planned before the sheet pictures were reopened; "
+                                       "its picture is not added to the new sheet")
             if role != OPTION_ROLE:
                 conn.execute("UPDATE cast_images SET status = 'discarded' WHERE character_id = ? AND version = ? "
                              "AND role = ? AND status = 'active'", (character_id, version, role))
@@ -955,13 +1002,16 @@ def set_primary(character_id: str, version: int, image_id: str, actor: str | Non
 def delete_image(image_id: str, actor: str | None = None, *, character_id: str | None = None,
                  episode_id: str | None = None) -> dict:
     """Delete an upload or an unlocked sheet image (its file too, unless another row uses it). Images
-    of a locked version are protected."""
+    of a locked version are protected; while an admin has its sheet pictures reopened, its new sheet
+    pictures and options can be deleted, never its uploads or the archived pictures."""
     with connect() as conn:
         row = conn.execute("SELECT * FROM cast_images WHERE image_id = ?", (image_id,)).fetchone()
         if not row or (character_id and row["character_id"] != character_id):
             raise CastNotFound(f"Image {image_id} not found")
         with _tx(conn):
-            _require_unlocked(conn, row["character_id"], row["version"])
+            if row["status"] == ARCHIVED:
+                raise CastConflict("Archived sheet pictures are kept; they cannot be deleted")
+            _require_unlocked(conn, row["character_id"], row["version"], sheet=row["role"] != UPLOAD_ROLE)
             conn.execute("DELETE FROM cast_images WHERE image_id = ?", (image_id,))
             if row["role"] == UPLOAD_ROLE and row["is_primary"]:
                 nxt = conn.execute("SELECT image_id FROM cast_images WHERE character_id = ? AND version = ? AND "
@@ -1013,9 +1063,9 @@ def _remove_unreferenced_file(conn, sha256: str, ext: str) -> bool:
 
 def _refresh_stage(conn, character_id: str, version: int) -> str:
     """The version's sheet stage from its active images (none -> options_ready -> master_picked ->
-    turnaround_ready). Locked versions keep their stage."""
+    turnaround_ready). Locked versions keep their stage, unless their sheet pictures are reopened."""
     row = _version_row(conn, character_id, version)
-    if row["locked"]:
+    if row["locked"] and not _reopen(conn, character_id, version)["sheet_reopen"]:
         return row["sheet_stage"]
     roles = {r[0] for r in conn.execute("SELECT role FROM cast_images WHERE character_id = ? AND version = ? AND "
                                         "status = 'active'", (character_id, version))}
@@ -1036,7 +1086,7 @@ def pick_master(character_id: str, version: int, image_id: str, actor: str | Non
                 episode_id: str | None = None) -> dict:
     """Make one master option the version's master (front full-body). The turnaround is built from it."""
     with connect() as conn, _tx(conn):
-        _require_unlocked(conn, character_id, version)
+        _require_unlocked(conn, character_id, version, sheet=True)
         row = conn.execute("SELECT * FROM cast_images WHERE image_id = ? AND character_id = ? AND version = ? "
                            "AND status = 'active'", (image_id, character_id, version)).fetchone()
         if not row or row["role"] not in (OPTION_ROLE, MASTER_ROLE):
@@ -1057,7 +1107,8 @@ def pick_master(character_id: str, version: int, image_id: str, actor: str | Non
 def reject_sheet(character_id: str, version: int, stage: str, actor: str | None = None,
                  episode_id: str | None = None) -> dict:
     """Throw away the master options ("options"), the turnaround ("turnaround") or the whole sheet
-    ("all") before lock, so it can be generated again."""
+    ("all") before lock, or while an admin has the sheet pictures reopened (the archived pictures are
+    never touched), so it can be generated again."""
     if stage == "options":
         roles = (OPTION_ROLE,)
     elif stage == "turnaround":
@@ -1067,7 +1118,7 @@ def reject_sheet(character_id: str, version: int, stage: str, actor: str | None 
     else:
         raise CastError("stage must be options, turnaround or all")
     with connect() as conn, _tx(conn):
-        _require_unlocked(conn, character_id, version)
+        _require_unlocked(conn, character_id, version, sheet=True)
         marks = ",".join("?" for _ in roles)
         cur = conn.execute(f"UPDATE cast_images SET status = 'discarded' WHERE character_id = ? AND version = ? AND "
                            f"status = 'active' AND role IN ({marks})", (character_id, version, *roles))
@@ -1096,6 +1147,53 @@ def _lock_snapshot(character: sqlite3.Row | dict, version: sqlite3.Row | dict, i
 
 def lock_hash(snapshot: dict) -> str:
     return hashlib.sha256(json.dumps(snapshot, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _active_sheet(conn, character_id: str, version: int) -> list[sqlite3.Row]:
+    return conn.execute("SELECT * FROM cast_images WHERE character_id = ? AND version = ? AND status = 'active' "
+                        "AND role IN (?, ?, ?, ?, ?, ?)", (character_id, version, *SHEET_ROLES)).fetchall()
+
+
+def _locked_images(conn, character_id: str, version: int) -> list[sqlite3.Row]:
+    """The sheet pictures the version's lock hash covers: its active sheet, or while an admin has its
+    sheet pictures reopened, the pictures the reopen archived."""
+    reopen = _reopen(conn, character_id, version)
+    if not reopen["sheet_reopen"]:
+        return _active_sheet(conn, character_id, version)
+    ids = reopen["sheet_reopen_images"]
+    if not ids:
+        return []
+    marks = ", ".join("?" for _ in ids)
+    return conn.execute(f"SELECT * FROM cast_images WHERE character_id = ? AND version = ? AND status = ? "
+                        f"AND image_id IN ({marks})", (character_id, version, ARCHIVED, *ids)).fetchall()
+
+
+def locked_sheet(version: dict) -> list[dict]:
+    """The sheet pictures of a locked version (a get_character version) in identity order: its active
+    sheet, or while its sheet pictures are reopened, the archived ones its lock still covers. [] for an
+    unlocked version."""
+    if not version.get("locked"):
+        return []
+    images = version.get("images") or []
+    if version.get("sheet_reopen"):
+        kept = set(version.get("sheet_reopen_images") or [])
+        pool = [i for i in images if i.get("image_id") in kept and i.get("status") == ARCHIVED]
+    else:
+        pool = [i for i in images if i.get("status") == "active"]
+    return sorted((i for i in pool if i.get("role") in SHEET_ROLES), key=lambda i: IDENTITY_ORDER.index(i["role"]))
+
+
+def _running_sheet_jobs(conn, character_id: str, version: int) -> list[str]:
+    """Sheet jobs of the version in flight: queued, running, or paid and waiting for the reconciler."""
+    return [r[0] for r in conn.execute("SELECT job_id FROM cast_sheet_jobs WHERE character_id = ? AND version = ? "
+                                       "AND status IN ('queued', 'running', 'pending_reconcile') ORDER BY job_id",
+                                       (character_id, version))]
+
+
+def _sheet_list(images: list) -> list[dict]:
+    """Image id, role and sha256 of sheet pictures in identity order (what the audit log keeps)."""
+    return [{"image_id": i["image_id"], "role": i["role"], "sha256": i["sha256"]}
+            for i in sorted(images, key=lambda i: IDENTITY_ORDER.index(i["role"]))]
 
 
 def approve_version(character_id: str, version: int, actor: str | None = None, *,
@@ -1150,8 +1248,7 @@ def revise_locked_version(character_id: str, version: int, *, description: str, 
         row = _version_row(conn, character_id, version)
         if not row["locked"]:
             raise CastConflict(f"Version {version} is not locked; change it directly")
-        images = conn.execute("SELECT * FROM cast_images WHERE character_id = ? AND version = ? AND status = 'active' "
-                              "AND role IN (?, ?, ?, ?, ?, ?)", (character_id, version, *SHEET_ROLES)).fetchall()
+        images = _locked_images(conn, character_id, version)
         if lock_hash(_lock_snapshot(character, row, images)) != row["lock_hash"]:
             raise CastConflict(f"{character['name']} v{version}: the locked sheet no longer matches its lock hash")
         new_outfit = row["outfit"] if outfit is None else outfit
@@ -1184,14 +1281,14 @@ def _role_label(role: str) -> str:
 
 
 def verify_lock(character_id: str, version: int) -> list[str]:
-    """Problems with a locked version: hash mismatch (rows changed) or files changed/missing on disk."""
+    """Problems with a locked version: hash mismatch (rows changed) or files changed/missing on disk.
+    While its sheet pictures are reopened, the archived pictures the lock still covers are checked."""
     with connect() as conn:
         character = _character_row(conn, character_id)
         row = _version_row(conn, character_id, version)
         if not row["locked"]:
             return []
-        images = conn.execute("SELECT * FROM cast_images WHERE character_id = ? AND version = ? AND status = 'active' "
-                              "AND role IN (?, ?, ?, ?, ?, ?)", (character_id, version, *SHEET_ROLES)).fetchall()
+        images = _locked_images(conn, character_id, version)
     problems = []
     if lock_hash(_lock_snapshot(character, row, images)) != row["lock_hash"]:
         problems.append(f"{character['name']} v{version}: the locked sheet no longer matches its lock hash")
@@ -1202,6 +1299,140 @@ def verify_lock(character_id: str, version: int) -> list[str]:
         elif hashlib.sha256(path.read_bytes()).hexdigest() != img["sha256"]:
             problems.append(f"{character['name']} v{version}: locked {img['role']} image changed on disk")
     return problems
+
+
+def reopen_sheets(character_id: str, version: int, *, reason: str, actor: str | None = None,
+                  episode_id: str | None = None) -> dict:
+    """Open the sheet pictures of a locked look to be replaced: an admin's decision (the API checks who
+    asks), with a reason. Its active sheet pictures are archived (kept, never deleted): they stay its
+    identity refs and what its lock hash covers until relock_sheets. The look stays locked with the same
+    words, outfit, uploads and lock hash; only the sheet steps (options, pick, turnaround, reject) open
+    up, through the same estimate, approval and balance gate as any sheet. Options left over from the
+    first sheet are discarded. Refused when the version is not locked, its lock no longer verifies, it
+    is already reopened or sheet pictures of it are being made."""
+    reason = _clean(reason, "Reason", REASON_MAX, required=True)
+    problems = verify_lock(character_id, version)
+    with connect() as conn, _tx(conn):
+        character = _character_row(conn, character_id)
+        row = _version_row(conn, character_id, version)
+        if not row["locked"]:
+            raise CastConflict(f"Version {version} is not locked; change the sheet directly")
+        if _reopen(conn, character_id, version)["sheet_reopen"]:
+            raise CastConflict(f"The sheet pictures of version {version} are already open to be replaced")
+        if problems:
+            raise CastConflict("This lock cannot be reopened: " + "; ".join(problems))
+        if _running_sheet_jobs(conn, character_id, version):
+            raise CastConflict(f"Sheet pictures of version {version} are being made right now; wait for them")
+        images = _active_sheet(conn, character_id, version)
+        if lock_hash(_lock_snapshot(character, row, images)) != row["lock_hash"]:
+            raise CastConflict(f"{character['name']} v{version}: the locked sheet no longer matches its lock hash")
+        archived = _sheet_list(images)
+        ids = [i["image_id"] for i in archived]
+        if ids:
+            conn.execute(f"UPDATE cast_images SET status = ? WHERE image_id IN ({', '.join('?' for _ in ids)})",
+                         (ARCHIVED, *ids))
+        options = conn.execute("UPDATE cast_images SET status = 'discarded' WHERE character_id = ? AND version = ? "
+                               "AND role = ? AND status = 'active'", (character_id, version, OPTION_ROLE)).rowcount
+        now = _now()
+        conn.execute("INSERT INTO cast_sheet_reopens (character_id, version, sheet_reopen, reopened_at, reopened_by, "
+                     "archived_images, updated_at) VALUES (?, ?, 1, ?, ?, ?, ?) ON CONFLICT(character_id, version) "
+                     "DO UPDATE SET sheet_reopen = 1, reopened_at = excluded.reopened_at, "
+                     "reopened_by = excluded.reopened_by, archived_images = excluded.archived_images, "
+                     "updated_at = excluded.updated_at", (character_id, version, now, actor, json.dumps(ids), now))
+        conn.execute("UPDATE cast_versions SET sheet_stage = 'none', updated_at = ? WHERE character_id = ? AND "
+                     "version = ?", (now, character_id, version))
+        audit(conn, actor, SHEET_REOPEN_ACTION, episode_id=episode_id, character_id=character_id,
+              details={"version": version, "reason": reason, "lock_hash": row["lock_hash"], "archived": archived,
+                       "options_discarded": options})
+    return get_version(character_id, version)
+
+
+def _close_reopen(conn, character_id: str, version: int) -> None:
+    conn.execute("UPDATE cast_sheet_reopens SET sheet_reopen = 0, reopened_at = NULL, reopened_by = NULL, "
+                 "archived_images = NULL, updated_at = ? WHERE character_id = ? AND version = ?",
+                 (_now(), character_id, version))
+
+
+def relock_sheets(character_id: str, version: int, *, reason: str, actor: str | None = None,
+                  allow_placeholder: bool = False, episode_id: str | None = None) -> dict:
+    """Lock the new sheet pictures of a reopened look: an admin's decision (the API checks who asks),
+    with a reason. The new sheet must be complete (master, turnaround, head sheet), with no sheet
+    picture still being made and no dry-run placeholder unless ``allow_placeholder``, and the archived
+    pictures must still verify against the lock. The lock hash is made again over the new sheet with
+    the same locked words (the locked description is not rewritten); the archived pictures stay
+    archived."""
+    reason = _clean(reason, "Reason", REASON_MAX, required=True)
+    problems = verify_lock(character_id, version)
+    with connect() as conn, _tx(conn):
+        character = _character_row(conn, character_id)
+        row = _version_row(conn, character_id, version)
+        if not row["locked"] or not _reopen(conn, character_id, version)["sheet_reopen"]:
+            raise CastConflict(f"The sheet pictures of version {version} are not open to be replaced")
+        if problems:
+            raise CastConflict("The archived sheet no longer matches its lock: " + "; ".join(problems))
+        if _running_sheet_jobs(conn, character_id, version):
+            raise CastConflict("Sheet pictures of this version are still being made; wait for them")
+        images = _active_sheet(conn, character_id, version)
+        have = {i["role"] for i in images}
+        missing = [r for r in SHEET_ROLES if r not in have]
+        if missing:
+            raise CastConflict("The new sheet is not complete yet: " + ", ".join(_role_label(r) for r in missing))
+        if not allow_placeholder and any(i["placeholder"] for i in images):
+            raise CastConflict("The new sheet has dry-run placeholder images; generate the real sheet before locking")
+        archived = _locked_images(conn, character_id, version)
+        before = row["lock_hash"]
+        if lock_hash(_lock_snapshot(character, row, archived)) != before:
+            raise CastConflict(f"{character['name']} v{version}: the archived sheet no longer matches its lock hash")
+        digest = lock_hash(_lock_snapshot(character, row, images))
+        conn.execute("UPDATE cast_versions SET lock_hash = ?, sheet_stage = 'turnaround_ready', updated_at = ? "
+                     "WHERE character_id = ? AND version = ?", (digest, _now(), character_id, version))
+        _close_reopen(conn, character_id, version)
+        audit(conn, actor, SHEET_RELOCK_ACTION, episode_id=episode_id, character_id=character_id,
+              details={"version": version, "reason": reason,
+                       "before": {"lock_hash": before, "images": _sheet_list(archived)},
+                       "after": {"lock_hash": digest, "images": _sheet_list(images)}})
+    return get_version(character_id, version)
+
+
+def cancel_reopen_sheets(character_id: str, version: int, *, reason: str, actor: str | None = None,
+                         episode_id: str | None = None) -> dict:
+    """Put a reopened look's archived sheet pictures back in force, unchanged (an admin's decision, with
+    a reason): only while no new sheet picture or option is active and none is being made. The lock
+    is again the one it had before the reopen."""
+    reason = _clean(reason, "Reason", REASON_MAX, required=True)
+    problems = verify_lock(character_id, version)
+    with connect() as conn, _tx(conn):
+        character = _character_row(conn, character_id)
+        row = _version_row(conn, character_id, version)
+        reopen = _reopen(conn, character_id, version)
+        if not row["locked"] or not reopen["sheet_reopen"]:
+            raise CastConflict(f"The sheet pictures of version {version} are not open to be replaced")
+        if problems:
+            raise CastConflict("The archived sheet no longer matches its lock: " + "; ".join(problems))
+        if _running_sheet_jobs(conn, character_id, version):
+            raise CastConflict("Sheet pictures of this version are being made; wait for them")
+        roles = (OPTION_ROLE, *SHEET_ROLES)
+        fresh = conn.execute(f"SELECT COUNT(*) FROM cast_images WHERE character_id = ? AND version = ? AND "
+                             f"status = 'active' AND role IN ({', '.join('?' for _ in roles)})",
+                             (character_id, version, *roles)).fetchone()[0]
+        if fresh:
+            raise CastConflict("New sheet pictures were made since the sheet was reopened; start the sheet over "
+                               "first, or lock the new sheet")
+        archived = _locked_images(conn, character_id, version)
+        if len(archived) != len(reopen["sheet_reopen_images"]) or \
+                lock_hash(_lock_snapshot(character, row, archived)) != row["lock_hash"]:
+            raise CastConflict(f"{character['name']} v{version}: the archived sheet no longer matches its lock hash")
+        ids = [i["image_id"] for i in archived]
+        if ids:
+            conn.execute(f"UPDATE cast_images SET status = 'active' WHERE image_id IN "
+                         f"({', '.join('?' for _ in ids)})", ids)
+        conn.execute("UPDATE cast_versions SET sheet_stage = 'turnaround_ready', updated_at = ? WHERE "
+                     "character_id = ? AND version = ?", (_now(), character_id, version))
+        _close_reopen(conn, character_id, version)
+        audit(conn, actor, SHEET_REOPEN_CANCEL_ACTION, episode_id=episode_id, character_id=character_id,
+              details={"version": version, "reason": reason, "lock_hash": row["lock_hash"],
+                       "restored": _sheet_list(archived)})
+    return get_version(character_id, version)
 
 
 # ------------------------------------------------------------------------------------- sheet jobs
@@ -1256,12 +1487,13 @@ def paid_job_count(character_id: str, version: int) -> int:
 def identity_images(character: dict, version: dict, *, live: bool) -> tuple[list[dict], list[str]]:
     """(images, notes): the identity refs of one character version, most useful first.
 
-    Locked: its sheet images (master, head sheet, 3/4, side, back, front). Not locked: the active
-    reference uploads (primary first). Live plans never use dry-run placeholder images."""
+    Locked: its sheet images (master, head sheet, 3/4, side, back, front), the archived ones while an
+    admin has them reopened (locked_sheet). Not locked: the active reference uploads (primary first).
+    Live plans never use dry-run placeholder images."""
     notes: list[str] = []
     images = [i for i in version.get("images") or [] if i.get("status") == "active"]
     if version.get("locked"):
-        chosen = sorted((i for i in images if i["role"] in SHEET_ROLES), key=lambda i: IDENTITY_ORDER.index(i["role"]))
+        chosen = locked_sheet(version)
     else:
         chosen = sorted((i for i in images if i["role"] == UPLOAD_ROLE),
                         key=lambda i: (not i.get("is_primary"), i.get("created_at") or "", i["image_id"]))

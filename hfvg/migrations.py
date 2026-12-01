@@ -28,6 +28,9 @@
 - cast sheet pose (``CAST_SHEET_POSE_MIGRATION``, docs/CAST.md): each character's body type and the
   pose its sheet pictures show. A new table only; a character without a row is humanoid with the
   standing pose sheets always had.
+- cast sheet reopen (``CAST_SHEET_REOPEN_MIGRATION``, docs/CAST.md): an admin replacing the sheet
+  pictures of a locked look: whether the look's sheet is reopened, who reopened it, when, and which
+  pictures it archived. A new table only; a version without a row is not reopened.
 """
 
 import sqlite3
@@ -519,6 +522,25 @@ CAST_SHEET_POSE_SQL = (
     """,
 )
 
+CAST_SHEET_REOPEN_MIGRATION = "2026-11-cast-sheet-reopen-v1"
+
+# archived_images: the JSON list of the image ids the reopen archived, the pictures the lock hash covers
+# until the sheet is locked again
+CAST_SHEET_REOPEN_SQL = (
+    """
+    CREATE TABLE IF NOT EXISTS cast_sheet_reopens (
+        character_id TEXT NOT NULL REFERENCES cast_characters(character_id),
+        version INTEGER NOT NULL,
+        sheet_reopen INTEGER NOT NULL DEFAULT 0,
+        reopened_at TEXT,
+        reopened_by TEXT,
+        archived_images TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (character_id, version)
+    )
+    """,
+)
+
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -673,6 +695,12 @@ def apply_cast_sheet_pose_sync(conn: sqlite3.Connection) -> bool:
     return _apply_sync(conn, CAST_SHEET_POSE_MIGRATION, CAST_SHEET_POSE_SQL)
 
 
+def apply_cast_sheet_reopen_sync(conn: sqlite3.Connection) -> bool:
+    """The cast sheet reopen migration on an open sqlite3 connection (after the cast library's, whose
+    characters it references), as apply_cast_library_sync."""
+    return _apply_sync(conn, CAST_SHEET_REOPEN_MIGRATION, CAST_SHEET_REOPEN_SQL)
+
+
 async def migrate_cast_library(db_path: str) -> bool:
     """The cast library tables (CAST_LIBRARY_MIGRATION); True when it ran now, False when applied."""
     return await _apply(db_path, CAST_LIBRARY_MIGRATION, CAST_LIBRARY_SQL)
@@ -713,6 +741,11 @@ async def migrate_cast_sheet_pose(db_path: str) -> bool:
     return await _apply(db_path, CAST_SHEET_POSE_MIGRATION, CAST_SHEET_POSE_SQL)
 
 
+async def migrate_cast_sheet_reopen(db_path: str) -> bool:
+    """The sheet reopen table (CAST_SHEET_REOPEN_MIGRATION); True when it ran now."""
+    return await _apply(db_path, CAST_SHEET_REOPEN_MIGRATION, CAST_SHEET_REOPEN_SQL)
+
+
 async def run_all_migrations(db_path: str):
     """Run all pending migrations."""
     await migrate_add_user_tracking(db_path)
@@ -724,3 +757,4 @@ async def run_all_migrations(db_path: str):
     await migrate_concept_frames(db_path)
     await migrate_kept_starts(db_path)
     await migrate_cast_sheet_pose(db_path)
+    await migrate_cast_sheet_reopen(db_path)

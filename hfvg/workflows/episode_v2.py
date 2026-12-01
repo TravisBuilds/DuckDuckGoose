@@ -60,6 +60,9 @@ G2_KEPT_ROWS_PATCH = "g2-approve-kept-rows-v1"
 # resync_shot_plans also takes the revised words of a locked cast look ("<this>:<update id>", one
 # marker per update like RETRY_SHOT_LIMIT_PATCH); a resync recorded before that replays refused.
 CAST_REVISION_RESYNC_PATCH = "g2-resync-cast-revision-v1"
+# resync_shot_plans also takes the new sheet pictures of a locked look (the cast-library ref keys,
+# hfvg.plan_resync.sheet_ref_change), one marker per update; a resync recorded before that replays refused.
+SHEET_REF_RESYNC_PATCH = "g2-resync-cast-sheet-refs-v1"
 
 
 def enrich_shot_prompts_with_beat_context(shot: dict) -> dict:
@@ -1500,7 +1503,9 @@ class EpisodeWorkflowV2:
         version, so a later selection is covered) is sent update_clip_plan so its clip submit and
         clip QC use the new clip_prompt/qc_fail_if. Structural changes are refused (new G1), except
         the revised words of a locked cast look (CAST_REVISION_RESYNC_PATCH): later stills and
-        recomposes use them, and each still already made with the old words waits for a person."""
+        recomposes use them, and each still already made with the old words waits for a person; and
+        the new sheet pictures of a locked look (SHEET_REF_RESYNC_PATCH): later still re-rolls send
+        them as identity refs (stills already made keep their flags, none are added)."""
         problem = self._resync_problem(reason)
         if problem:
             raise ApplicationError(f"Cannot resync shot plans: {problem}", non_retryable=True)
@@ -1514,12 +1519,22 @@ class EpisodeWorkflowV2:
         if problem:
             raise ApplicationError(f"Cannot resync shot plans: {problem}", non_retryable=True)
         res = plan_resync(self.parsed_beatmap.get("shots", []), parsed.get("shots", []))
+        reworded = False
         if res["problems"]:
             # a revised cast lock rewords shot_meta: taken only from the patch on (older resyncs replay refused)
             revised = plan_resync(self.parsed_beatmap.get("shots", []), parsed.get("shots", []), cast_revisions=True)
             if revised["cast_revisions"] and workflow.patched(
                     f"{CAST_REVISION_RESYNC_PATCH}:{workflow.current_update_info().id}"):
                 res = revised
+                reworded = True
+        if res["problems"]:
+            # new sheet pictures of a locked look move its cast ref keys: from this patch on (older resyncs
+            # replay refused); with reworded cast words only where the patch above took them
+            swapped = plan_resync(self.parsed_beatmap.get("shots", []), parsed.get("shots", []),
+                                  cast_revisions=reworded, sheet_ref_revisions=True)
+            if not swapped["problems"] and swapped["sheet_ref_revisions"] and workflow.patched(
+                    f"{SHEET_REF_RESYNC_PATCH}:{workflow.current_update_info().id}"):
+                res = swapped
         if res["problems"]:
             raise ApplicationError("Cannot resync shot plans: " + "; ".join(res["problems"][:20]),
                                    non_retryable=True)
@@ -1556,6 +1571,8 @@ class EpisodeWorkflowV2:
                     self.cast_clause_revisions[f"{r['character']}:{r['version']}"] = r["after"]
             entry["cast_revisions"] = res["cast_revisions"]
             entry["old_lock_stills"] = self._flag_old_lock_stills(sorted(res["cast_revisions"]))
+        if res.get("sheet_ref_revisions"):
+            entry["sheet_ref_revisions"] = res["sheet_ref_revisions"]
         self.resync_log.append(entry)
         workflow.logger.info(f"G2 resync: {len(res['changes'])} shot(s) changed, {len(signalled)} child(ren) updated")
         return {"success": True, "action": "resync_shot_plans", **entry}

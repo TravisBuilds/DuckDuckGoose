@@ -226,7 +226,7 @@ def _derived_master(character: dict, version: dict) -> dict:
     src = next((v for v in character["versions"] if v["version"] == version["derived_from_version"]), None)
     if not src or not src.get("locked"):
         raise SheetPlanError("The version this outfit is derived from is not locked")
-    masters = _active(src, cast_store.MASTER_ROLE)
+    masters = [i for i in cast_store.locked_sheet(src) if i["role"] == cast_store.MASTER_ROLE]
     if not masters:
         raise SheetPlanError("The locked version this outfit is derived from has no master image")
     return masters[0]
@@ -249,7 +249,7 @@ def plan_jobs(character: dict, version_no: int, stage: str, *, episode_id: str, 
     version = next((v for v in character["versions"] if v["version"] == version_no), None)
     if version is None:
         raise cast_store.CastNotFound(f"Version {version_no} of {character['name']} not found")
-    if version.get("locked"):
+    if version.get("locked") and not version.get("sheet_reopen"):
         raise cast_store.CastConflict(f"Version {version_no} is locked; create a new version for a new outfit")
     if profile is None:
         try:

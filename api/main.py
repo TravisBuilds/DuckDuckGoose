@@ -886,6 +886,12 @@ class EpisodeStateResponse(BaseModel):
     final_cut_rejections: list = []
     failed_shots: list[dict | str] = []  # workflow state holds {shot_id, status, error} dicts (GAP-16)
     shot_outcomes: dict = {}
+    # G2: per shot whose kept still carries flags a person decides on, {"workflow_id", "qc_failed":
+    # {"reason", "issues", "decided", ...}, "old_lock": {"characters", "decided", ...}}; the cast names
+    # and the judge's words are null for a viewer who may not read this episode's prompts
+    still_flags: dict = {}
+    # {shot_id: why} for each kept still with a flag no person decided on yet (generic words)
+    stills_needing_decision: dict[str, str] = {}
     # The create wizard's card and length (workflow input genre_brief); None for other starts
     archetype_id: str | None = None
     target_duration_s: int | None = None
@@ -1972,6 +1978,21 @@ def _without_cast_text(failed_shots: list, shot_outcomes: dict) -> tuple[list, d
              for sid, o in shot_outcomes.items()})
 
 
+def _still_flags_without_cast(still_flags: dict) -> dict:
+    """A run state's still flags as a viewer who may not read the episode's prompts gets them, as
+    get_shot_states shows them: the names of the cast (old_lock.characters) and the judge's words
+    (qc_failed.reason and issues) are left out; which flags are raised and decided stays."""
+    out = {}
+    for shot_id, row in still_flags.items():
+        row = dict(row) if isinstance(row, dict) else {}
+        if isinstance(row.get("old_lock"), dict):
+            row["old_lock"] = {**row["old_lock"], "characters": None}
+        if isinstance(row.get("qc_failed"), dict):
+            row["qc_failed"] = {**row["qc_failed"], "reason": None, "issues": []}
+        out[shot_id] = row
+    return out
+
+
 @app.get("/api/episodes/{episode_id}", response_model=EpisodeStateResponse)
 async def get_episode_state(
     episode_id: str,
@@ -1982,8 +2003,9 @@ async def get_episode_state(
     Get current episode workflow state.
     
     Requires: Authorization (member or admin). A viewer who may not read the episode's prompts gets
-    no G2 rejection notes, no failed shot errors and of each shot's outcome only its status, picture
-    and clip (``_without_cast_text``).
+    no G2 rejection notes, no failed shot errors, of each shot's outcome only its status, picture
+    and clip (``_without_cast_text``) and still flags without cast names or judge words
+    (``_still_flags_without_cast``).
     """
     # Member or admin access
     await verify_auth_unified(authorization, studio_admin_token, require_admin=False)
@@ -2027,6 +2049,11 @@ async def get_episode_state(
             and not await cast_routes.may_see_episode_cast(episode_id, authorization, studio_admin_token)):
         rejection_reasons = {}
         failed_shots, shot_outcomes = blank
+    still_flags = dict(state.get("still_flags") or {})
+    flags_blank = _still_flags_without_cast(still_flags)
+    if flags_blank != still_flags and not await cast_routes.may_see_episode_cast(
+            episode_id, authorization, studio_admin_token):
+        still_flags = flags_blank
     return EpisodeStateResponse(
         episode_id=state["episode_id"],
         stage=state.get("stage"),
@@ -2049,6 +2076,8 @@ async def get_episode_state(
         final_cut_rejections=list(state.get("final_cut_rejections") or []),
         failed_shots=failed_shots,
         shot_outcomes=shot_outcomes,
+        still_flags=still_flags,
+        stills_needing_decision=dict(state.get("stills_needing_decision") or {}),
         archetype_id=state.get("archetype_id"),
         target_duration_s=state.get("target_duration_s"),
         run=state["run"] if handle is None else await _episode_run(handle),
@@ -4356,22 +4385,41 @@ async def resync_plans(
     clip_prompt/qc_fail_if for its clip submit and clip QC. Structural changes (shot set, shot_meta,
     refs, model, duration, end frame) are refused with 409 (they need a new G1), except the revised
     words of a locked cast look (an admin's revise-lock): later stills use them, and each still made
-    with the old words waits for a person's decision before G2 (result "old_lock_stills"). No spend;
-    does NOT approve G2. Check the result with GET /api/episodes/{id}/clip-plans."""
+    with the old words waits for a person's decision before G2 (result "old_lock_stills"); and the
+    new sheet pictures of a locked look (an admin's reopen-sheets and relock-sheets): later still
+    re-rolls send them as identity refs (result "sheet_ref_revisions"; no still is flagged for it).
+    No spend; does NOT approve G2. Check the result with GET /api/episodes/{id}/clip-plans."""
     await verify_auth_unified(authorization, studio_admin_token, require_admin=False)
     validate_episode_id(episode_id)
     reason = request.reason.strip()
     if not reason:
         raise HTTPException(status_code=422, detail="reason is required")
+    await asyncio.to_thread(_prepare_cast_composites, episode_id)
     result = await _execute_episode_update(episode_id, "resync_shot_plans", [reason], "Plan resync")
     changed = result.get("changed", {}) if isinstance(result, dict) else {}
     flagged = sum(len(w) for w in (result.get("old_lock_stills") or {}).values()) if isinstance(result, dict) else 0
+    new_refs = len(result.get("sheet_ref_revisions") or {}) if isinstance(result, dict) else 0
     await _audit(episode_id, "resync_shot_plans",
                  f"G2 package resync ({reason}): " + ", ".join(f"{k}[{'/'.join(v)}]" for k, v in changed.items()))
     message = f"{len(changed)} shot plan(s) re-synced (G2 itself is NOT approved)"
+    if new_refs:
+        message += f"; {new_refs} shot(s) now use the new sheet pictures for their next still"
     if flagged:
         message += f"; {flagged} still(s) made with the old cast words wait for your decision"
     return {"success": True, "episode_id": episode_id, "result": result, "message": message}
+
+
+def _prepare_cast_composites(episode_id: str) -> None:
+    """Build the lineup and grid images the episode's shots plan to now (content-addressed, built
+    once), so the workflow's re-parse at a resync (one 30 s attempt) finds them made: new sheet
+    pictures need new ones (the lineup of a shot with two or more characters, a grid sheet over the
+    still model's limit). Best effort: the re-parse builds whatever is missing and reports any
+    planning error itself."""
+    from hfvg.shot_data import load_shot_plans
+    try:
+        load_shot_plans(episode_id, require=os.getenv("DRY_RUN", "true").lower() != "true")
+    except Exception as e:
+        logger.info("resync %s: composites not prepared ahead (%s)", episode_id, e)
 
 
 # Mark resync_plans to allow members
