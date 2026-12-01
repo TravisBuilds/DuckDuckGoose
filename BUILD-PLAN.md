@@ -330,9 +330,9 @@ These are queryable from the credit and job ledgers.
 
 ---
 
-## Milestone 2: Production Readiness for Episode 4
+## Milestone 2: Production Readiness for a First Episode
 
-**Goal**: Prepare the harness for its first real production run of episode 4.  
+**Goal**: Prepare the harness for its first real production run of an episode.  
 **Target Date**: October 5, 2026  
 **Status**: In Progress
 
@@ -372,7 +372,7 @@ These are queryable from the credit and job ledgers.
    - Credit cap enforcement (§3.5)
    - Draft-first tier validation (§5.6)
    - Same-resort environment check (§6)
-   - Duck role validation (§5)
+   - Character role validation (§5)
    - No upright/carrying poses (§7)
    - Moderation-safe routing recommendations (§3.2)
 
@@ -381,7 +381,7 @@ These are queryable from the credit and job ledgers.
 6. **Episode Input Parsing**
    - Load BRIEF/BEATMAP format docs
    - Parse beat maps with transitions
-   - Extract character counts, duck roles, tags
+   - Extract character counts, roles, tags
    - Generate shot plans from beats
 
 7. **Integration with Existing Activities**
@@ -396,9 +396,9 @@ These are queryable from the credit and job ledgers.
 
 ---
 
-## Episode 4 Readiness Checklist
+## First Episode Readiness Checklist
 
-This is the **order of first real production run** for episode 4 of "Demo Project / Demo Duck Peak Glow Up".
+This is the **order of the first real production run** of an episode.
 
 ### Phase 0: Setup (Owner)
 
@@ -414,7 +414,7 @@ This is the **order of first real production run** for episode 4 of "Demo Projec
    - Store in `.env` file (not committed) or environment
 
 2. **Credit Balance**
-   - Higgsfield: ≥1,500 credits (hard cap for Ep04)
+   - Higgsfield: ≥1,500 credits (hard cap for the first episode)
    - ElevenLabs: ≥4,000 credits (audio after picture lock)
    - Check balances: `hfvg canary` (aborts before spending)
 
@@ -436,9 +436,9 @@ This is the **order of first real production run** for episode 4 of "Demo Projec
    ```
    - Set `SERIES_PATH=/path/to/series` in environment
 
-4. **Episode 4 Folder Structure**
+4. **Episode Folder Structure**
    ```
-   ep04-<guests>/
+   <episode-id>/
    ├── BRIEF.md                       # Episode brief (like Ep03)
    ├── BEATMAP.md                     # Beat-by-beat shot plan
    ├── CONTINUITY.md                  # Per-room continuity bible
@@ -450,7 +450,7 @@ This is the **order of first real production run** for episode 4 of "Demo Projec
    └── envs/
        └── [room plates]              # Episode environment plates
    ```
-   - Set `EPISODE_PATH=/path/to/ep04-<guests>` in environment
+   - Set `EPISODE_PATH=/path/to/<episode-id>` in environment
 
 ### Phase 1: Canary Test (Manual)
 
@@ -488,26 +488,26 @@ DRY_RUN=false hfvg canary \
 - Check account has credits
 - Check network can reach api.higgsfield.ai
 
-### Phase 2: Episode 4 Document Prep (Owner)
+### Phase 2: Episode Document Prep (Owner)
 
 **Before starting the harness:**
 
-1. **Write Episode 4 Docs**
+1. **Write the Episode Docs**
    - `BRIEF.md`: Story, characters, climax, VO outline
-   - `BEATMAP.md`: Shot-by-shot plan with transitions, tags, duck roles
+   - `BEATMAP.md`: Shot-by-shot plan with transitions, tags, character roles
    - `CONTINUITY.md`: Room masters, prop counts, costume per character
    - `CREDIT-PLAN.md`: Budget breakdown using Ep03 template
 
-2. **Lock Episode 4 Guest Characters**
+2. **Lock the Episode's Guest Characters**
    - Generate guest identity refs (2k high)
    - Create head sheets and turnarounds
-   - Lock in `ep04-<guests>/refs/guests/GUEST-LOCK.md`
-   - Generate height board with duck + guests
+   - Lock in `<episode-id>/refs/guests/GUEST-LOCK.md`
+   - Generate height board with the main cast + guests
 
 3. **Generate Room Plates**
    - Use series world refs (ONE-RESORT RULE §6)
    - QC each plate side-by-side vs resort frames
-   - Save as `ep04-<guests>/envs/ROOM01.png` etc.
+   - Save as `<episode-id>/envs/ROOM01.png` etc.
 
 ### Phase 3: Pre-Production (G1 in Credit Plan)
 
@@ -516,13 +516,13 @@ DRY_RUN=false hfvg canary \
 ```bash
 # Start episode from docs
 hfvg start-episode \
-  --episode-id ep04-<guests> \
-  --episode-path ./ep04-<guests> \
+  --episode-id <episode-id> \
+  --episode-path ./<episode-id> \
   --series-path ./series \
   --platforms instagram
 
 # Wait for pre-production refs gate
-hfvg query-state ep04-<guests>
+hfvg query-state <episode-id>
 ```
 
 **What Runs:**
@@ -537,7 +537,7 @@ hfvg query-state ep04-<guests>
 **Manual Approval:**
 - Owner reviews character ABs
 - Owner approves or requests regeneration
-- Once approved: `hfvg approve ep04-<guests> pre-production`
+- Once approved: `hfvg approve <episode-id> pre-production`
 
 ### Phase 4: Still Drafts (G2 in Credit Plan)
 
@@ -547,15 +547,15 @@ hfvg query-state ep04-<guests>
 # Still drafts run automatically after pre-production approval
 
 # Monitor progress
-hfvg query-state ep04-<guests>
+hfvg query-state <episode-id>
 
 # Wait for draft strip
-hfvg query-strip ep04-<guests>
+hfvg query-strip <episode-id>
 ```
 
 **What Runs:**
 1. Generate draft stills (1k medium)
-2. QC each draft (character drift, headcount, height, duck role, props)
+2. QC each draft (character drift, headcount, height, roles, props)
 3. Auto-retry failures (max 2 retries per shot)
 4. Assemble contact strip in edit order
 5. Annotate cuts (last frame A vs first frame B)
@@ -563,7 +563,7 @@ hfvg query-strip ep04-<guests>
 **Manual Approval:**
 - Owner reviews draft strip
 - Owner marks shots for revision or approval
-- `hfvg approve ep04-<guests> stills`
+- `hfvg approve <episode-id> stills`
 
 ### Phase 5: Final Stills (G3 in Credit Plan)
 
@@ -597,7 +597,7 @@ hfvg query-strip ep04-<guests>
 
 **Manual Approval:**
 - Owner reviews draft mute shot-by-shot
-- `hfvg approve ep04-<guests> video-drafts`
+- `hfvg approve <episode-id> video-drafts`
 
 ### Phase 7: Finals & Finalize (G5 in Credit Plan)
 
@@ -615,7 +615,7 @@ hfvg query-strip ep04-<guests>
 
 **Manual Approval:**
 - Owner reviews final mute
-- `hfvg approve ep04-<guests> picture-lock`
+- `hfvg approve <episode-id> picture-lock`
 
 ### Phase 8: Audio (G6 in Credit Plan)
 
@@ -634,7 +634,7 @@ hfvg query-strip ep04-<guests>
 
 **Manual Approval:**
 - Owner reviews mixed episode
-- `hfvg approve ep04-<guests> mix`
+- `hfvg approve <episode-id> mix`
 
 ### Phase 9: Hand-Off Package
 
@@ -642,7 +642,7 @@ hfvg query-strip ep04-<guests>
 
 ```bash
 # Generate hand-off package
-hfvg export ep04-<guests>
+hfvg export <episode-id>
 ```
 
 **Package Contents:**
@@ -703,7 +703,7 @@ pytest tests/ -v
 
 ---
 
-## Production Budget (Episode 4)
+## Production Budget (First Episode)
 
 Based on PIPELINE-LESSONS.md §5.7 and Ep03 CREDIT-PLAN:
 
@@ -738,4 +738,4 @@ Based on PIPELINE-LESSONS.md §5.7 and Ep03 CREDIT-PLAN:
 9. 🚧 CI green
 10. 🚧 Open PR #2
 
-**Target**: Ready by October 5, 2026 for Episode 4 production.
+**Target**: Ready by October 5, 2026 for the first episode's production.

@@ -28,7 +28,7 @@ def temp_series_dir():
         v3_dir.mkdir(parents=True)
         v3_media = {
             "media_ids": ["img_abc123", "img_def456"],
-            "description": "v3 short bill"
+            "description": "v3 narrower brim"
         }
         (v3_dir / "media-ids.json").write_text(json.dumps(v3_media))
         
@@ -37,7 +37,7 @@ def temp_series_dir():
         v2_dir.mkdir(parents=True)
         v2_media = {
             "media_ids": ["img_old123"],
-            "description": "v2 bill too long - superseded"
+            "description": "v2 brim too wide - superseded"
         }
         (v2_dir / "media-ids.json").write_text(json.dumps(v2_media))
         
@@ -45,8 +45,8 @@ def temp_series_dir():
         world_dir = series_path / "refs" / "world"
         world_dir.mkdir(parents=True)
         world_data = {
-            "ENV01": "img_resort_lobby",
-            "ENV02": "img_resort_pool"
+            "ENV01": "img_studio_lobby",
+            "ENV02": "img_studio_roof"
         }
         (world_dir / "media-ids.json").write_text(json.dumps(world_data))
         
@@ -58,10 +58,10 @@ def test_load_character_locks(temp_series_dir):
     registry = AssetRegistry(temp_series_dir)
     registry.load()
     
-    assert "duck" in registry.characters
-    char = registry.characters["duck"]
+    assert "lead" in registry.characters
+    char = registry.characters["lead"]
     assert isinstance(char, CharacterLock)
-    assert char.name == "Demo Duck (Mallard)"
+    assert char.name == "Sample Lead (Painter)"
     assert char.locked_date == "2026-09-20"
 
 
@@ -91,7 +91,7 @@ def test_load_world_refs(temp_series_dir):
     registry.load()
     
     assert "ENV01" in registry.env_plates
-    assert registry.env_plates["ENV01"] == "img_resort_lobby"
+    assert registry.env_plates["ENV01"] == "img_studio_lobby"
     
     world_refs = registry.get_world_refs()
     assert len(world_refs) == 2

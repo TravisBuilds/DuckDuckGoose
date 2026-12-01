@@ -14,12 +14,12 @@ Or override via environment variables:
 
 ```json
 {
-  "episode_id": "ep04",
+  "episode_id": "ep07",
   "per_shot": {
     "A01": [
       {
-        "key": "r_duck_sheet",
-        "path": "data/episodes/ep04/refs/duck_sheet.png",
+        "key": "r_mara_sheet",
+        "path": "data/episodes/ep07/refs/mara_sheet.png",
         "url": null,
         "exists": false
       }
@@ -48,14 +48,14 @@ Maps each shot ID to a list of reference images it uses.
 "per_shot": {
   "A01": [
     {
-      "key": "r_duck_sheet",
-      "path": "data/episodes/ep04/refs/duck_sheet.png",
+      "key": "r_mara_sheet",
+      "path": "data/episodes/ep07/refs/mara_sheet.png",
       "url": null,
       "exists": false
     },
     {
       "key": "r_lineup",
-      "path": "data/episodes/ep04/refs/lineup.png",
+      "path": "data/episodes/ep07/refs/lineup.png",
       "url": "https://example.com/lineup.png",
       "exists": true
     }
@@ -79,13 +79,13 @@ Defines which references need to be generated. Supports two formats:
 ```json
 {
   "to_generate": {
-    "r_duck_sheet": "data/episodes/ep04/refs/duck_sheet.png",
-    "r_stag03_sheet": "data/episodes/ep04/refs/stag03_sheet.png",
-    "r_lineup": "data/episodes/ep04/refs/lineup.png"
+    "r_mara_sheet": "data/episodes/ep07/refs/mara_sheet.png",
+    "r_ben_sheet": "data/episodes/ep07/refs/ben_sheet.png",
+    "r_lineup": "data/episodes/ep07/refs/lineup.png"
   },
   "prompts": {
-    "r_duck_sheet": "Duck character sheet, full body, front and side view, white background, character design",
-    "r_stag03_sheet": "Stag03 moose character sheet, full body, front and side view, white background",
+    "r_mara_sheet": "Mara character sheet, full body, front and side view, white background, character design",
+    "r_ben_sheet": "Ben character sheet, full body, front and side view, white background",
     "r_lineup": "All characters in a lineup, side by side, same scale, white background"
   }
 }
@@ -103,16 +103,16 @@ Defines which references need to be generated. Supports two formats:
 {
   "to_generate": [
     {
-      "key": "r_duck_sheet",
-      "prompt": "Duck character sheet, full body, front and side view, white background, character design",
-      "output_path": "data/episodes/ep04/refs/duck_sheet.png",
+      "key": "r_mara_sheet",
+      "prompt": "Mara character sheet, full body, front and side view, white background, character design",
+      "output_path": "data/episodes/ep07/refs/mara_sheet.png",
       "type": "character_sheet",
       "version": 1
     },
     {
       "key": "r_lineup",
       "prompt": "All characters in a lineup",
-      "output_path": "data/episodes/ep04/refs/lineup.png",
+      "output_path": "data/episodes/ep07/refs/lineup.png",
       "type": "lineup",
       "version": 1
     }
@@ -136,13 +136,13 @@ You can provide `prompt` inline in list entries OR reference the `prompts` map:
 {
   "to_generate": [
     {
-      "key": "r_duck_sheet",
-      "output_path": "data/episodes/ep04/refs/duck_sheet.png",
+      "key": "r_mara_sheet",
+      "output_path": "data/episodes/ep07/refs/mara_sheet.png",
       "type": "character_sheet"
     }
   ],
   "prompts": {
-    "r_duck_sheet": "Duck character sheet, full body view"
+    "r_mara_sheet": "Mara character sheet, full body view"
   }
 }
 ```
@@ -179,35 +179,35 @@ To regenerate a reference with a new prompt or settings:
 2. Increment the `version` number
 3. Restart the workflow
 
-The new version gets a unique job ID: `ref-ep04-r_duck_sheet-v2`
+The new version gets a unique job ID: `ref-ep07-r_mara_sheet-v2`
 
 ## Example: Complete refs.json
 
 ```json
 {
-  "episode_id": "ep04",
+  "episode_id": "ep07",
   "per_shot": {
     "A01": [
-      {"key": "r_duck_sheet", "path": "data/episodes/ep04/refs/duck_sheet.png", "exists": false},
-      {"key": "r_lineup", "path": "data/episodes/ep04/refs/lineup.png", "exists": false}
+      {"key": "r_mara_sheet", "path": "data/episodes/ep07/refs/mara_sheet.png", "exists": false},
+      {"key": "r_lineup", "path": "data/episodes/ep07/refs/lineup.png", "exists": false}
     ],
     "A02": [
-      {"key": "r_stag03_sheet", "path": "data/episodes/ep04/refs/stag03_sheet.png", "exists": false},
-      {"key": "r_lineup", "path": "data/episodes/ep04/refs/lineup.png", "exists": false}
+      {"key": "r_ben_sheet", "path": "data/episodes/ep07/refs/ben_sheet.png", "exists": false},
+      {"key": "r_lineup", "path": "data/episodes/ep07/refs/lineup.png", "exists": false}
     ],
     "A03": [
-      {"key": "r_duck_sheet", "path": "data/episodes/ep04/refs/duck_sheet.png", "exists": false}
+      {"key": "r_mara_sheet", "path": "data/episodes/ep07/refs/mara_sheet.png", "exists": false}
     ]
   },
   "to_generate": {
-    "r_duck_sheet": "data/episodes/ep04/refs/duck_sheet.png",
-    "r_stag03_sheet": "data/episodes/ep04/refs/stag03_sheet.png",
-    "r_lineup": "data/episodes/ep04/refs/lineup.png"
+    "r_mara_sheet": "data/episodes/ep07/refs/mara_sheet.png",
+    "r_ben_sheet": "data/episodes/ep07/refs/ben_sheet.png",
+    "r_lineup": "data/episodes/ep07/refs/lineup.png"
   },
   "prompts": {
-    "r_duck_sheet": "Duck character, orange beak and feet, white body with grey-blue back, character sheet with front and side view, white background, detailed feathers",
-    "r_stag03_sheet": "Stag03 the moose, large brown antlers, tan-brown fur, kind eyes, character sheet with front and side view, white background, character design",
-    "r_lineup": "Duck and Stag03 standing side by side at same scale for height comparison, both facing forward, white background"
+    "r_mara_sheet": "Mara, a tall woman with short grey hair and a green coat, character sheet with front and side view, white background, character design",
+    "r_ben_sheet": "Ben, a tall man with round glasses and a brown jacket, character sheet with front and side view, white background, character design",
+    "r_lineup": "Mara and Ben standing side by side at same scale for height comparison, both facing forward, white background"
   }
 }
 ```
@@ -217,5 +217,5 @@ The new version gets a unique job ID: `ref-ep04-r_duck_sheet-v2`
 - Character sheets typically need front + side views in prompt
 - Use white backgrounds for character sheets (easier to composite)
 - Lineup shots help maintain scale consistency across the episode
-- Reference keys (e.g., `r_duck_sheet`) should be descriptive and consistent
+- Reference keys (e.g., `r_mara_sheet`) should be descriptive and consistent
 - Generated images use SOUL V2 model by default (editorial/portrait quality)
