@@ -724,6 +724,29 @@ async def test_the_counters_request_names_the_shows_people_in_their_own_words(ju
         assert not assumed_words(call["system"]) and not assumed_words(call["text"]), call["text"]
 
 
+async def test_the_counter_names_the_outfit_the_moderator_wears_as_not_a_figure(judged, tmp_path):
+    """The outfit a shot names is one of the shot's props: the counter names it as not a figure, and
+    sends only the character's sheet, labelled with its id and name."""
+    from hfvg.qc import vision_counter
+    from hfvg.qc.g2_headcount import check_still_headcount
+    from hfvg.qc.judges import FakeJudgeClient, JudgeService
+
+    metas = _metas()
+    fake = FakeJudgeClient({"figures": {"moderator": {"count": 1, "matches": True}}, "unexpected": 0,
+                            "background": 0, "confidence": 0.9, "notes": "counted"})
+    counter = vision_counter.VisionCastCounter(JudgeService(fake))
+    res = await check_still_headcount(counter, _still(tmp_path, "S03"), metas["S03"],
+                                      shot_context={"episode_id": EP, "shot_id": "S03"})
+    assert res["status"] == "PASS", res
+    (call,) = fake.calls
+    (entry,) = metas["S03"]["cast"]
+    assert f"- moderator (The Moderator): {entry['clause']}" in call["text"]
+    assert "Reference images after the frames, in order: moderator (The Moderator)." in call["text"]
+    assert ("Not figures (props and the setting): Election night suit (outfit): a burgundy trouser suit with a "
+            "white silk scarf and a gold lapel pin, worn by The Moderator.") in call["text"]
+    assert not assumed_words(call["system"]) and not assumed_words(call["text"]), call["text"]
+
+
 def _register_identity(fake) -> None:
     from hfvg.qc.identity import VisionCharacterDetector, VisionIdentityJudge, set_identity_judge
     from hfvg.qc.judges import JudgeService
