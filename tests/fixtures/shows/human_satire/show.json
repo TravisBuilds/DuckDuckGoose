@@ -10,7 +10,25 @@
       "placeholder": [832, 1024]
     }
   },
-  "sheet": {"lead": "Satire cast sheet of an invented person."},
+  "sheet": {
+    "lead": "Satire cast sheet of an invented person.",
+    "place": {
+      "lead": "Satire set design reference.",
+      "views": [
+        {"id": "audience", "label": "From the audience", "text": "The whole set seen from the audience seats, wide, studio lights on.", "aspects": ["16:9"]},
+        {"id": "camera", "label": "Camera position", "text": "The podiums and the desk from the main camera position.", "aspects": ["16:9"]},
+        {"id": "lights_down", "label": "Lights down", "text": "The same wide view with the studio lights dimmed between takes.", "aspects": ["16:9"]}
+      ],
+      "placeholder": [1024, 576]
+    },
+    "outfit": {
+      "lead": "Satire wardrobe reference.",
+      "views": [
+        {"id": "front", "label": "Front", "text": "The outfit from the front on a plain dress form.", "aspects": ["3:4"]},
+        {"id": "back", "label": "Back", "text": "The outfit from the back on the same dress form.", "aspects": ["3:4"]}
+      ]
+    }
+  },
   "cast": {
     "candidate-grey": {"role": "candidate", "tags": ["suit"], "body": "humanoid", "identity_profile": "invented_person"},
     "candidate-blue": {"role": "candidate", "tags": ["suit"], "body": "humanoid", "identity_profile": "invented_person"},
