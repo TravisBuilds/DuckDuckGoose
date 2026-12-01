@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   BODY_TYPES,
   MAX_CAST_PER_SHOT,
+  REOPENED_TEXT,
   SHEET_STEP_TEXT,
   SMALL_PICTURE_NOTE,
   VERY_SMALL_PICTURE_NOTE,
@@ -35,7 +36,9 @@ import {
   rightsProblem,
   samePicks,
   setCastVersion,
+  sheetAdminBody,
   sheetHasPlaceholders,
+  sheetInUse,
   sheetStep,
   shotCastChanges,
   shotsWithCast,
@@ -221,7 +224,55 @@ test('pictures are grouped: uploads with the main one first, look options, the s
   assert.deepEqual(pictures.uploads.map(i => i.image_id), ['ci_b', 'ci_a']);
   assert.deepEqual(pictures.options.map(i => i.image_id), ['ci_master_option']);
   assert.deepEqual(pictures.sheet.map(i => i.role), ['master', 'turnaround_front', 'turnaround_side', 'head_sheet']);
-  assert.deepEqual(versionPictures(undefined), { uploads: [], options: [], sheet: [] });
+  assert.deepEqual(pictures.archived, []);
+  assert.deepEqual(versionPictures(undefined), { uploads: [], options: [], sheet: [], archived: [] });
+});
+
+test('while a locked sheet is reopened, the archived sheet stays the one in use until the relock', () => {
+  const archived = [
+    image('head_sheet', { image_id: 'ci_old_head', status: 'archived' }),
+    image('master', { image_id: 'ci_old_master', status: 'archived' }),
+    image('turnaround_front', { image_id: 'ci_old_front', status: 'archived' }),
+  ];
+  const reopened = {
+    locked: true, sheet_reopen: true, archived_images: archived,
+    images: [image('upload', { image_id: 'ci_up' }), image('master', { image_id: 'ci_new_master' })],
+  };
+  const pictures = versionPictures(reopened);
+  assert.deepEqual(pictures.archived.map(i => i.image_id), ['ci_old_master', 'ci_old_front', 'ci_old_head']);
+  assert.deepEqual(pictures.sheet.map(i => i.image_id), ['ci_new_master']);
+  assert.deepEqual(sheetInUse(reopened).map(i => i.image_id), ['ci_old_master', 'ci_old_front', 'ci_old_head']);
+
+  const relocked = { locked: true, sheet_reopen: false, archived_images: archived, images: reopened.images };
+  assert.deepEqual(versionPictures(relocked).archived, []);
+  assert.deepEqual(sheetInUse(relocked).map(i => i.image_id), ['ci_new_master']);
+  assert.deepEqual(sheetInUse({ images: [image('master')] }).map(i => i.role), ['master']);
+  assert.deepEqual(sheetInUse(undefined), []);
+});
+
+test('a reopened locked sheet goes through the steps again and ends at relock, not approve', () => {
+  const open = (extra) => ({ locked: true, sheet_reopen: true, sheet_jobs: [], ...extra });
+  assert.equal(sheetStep(open({ sheet_stage: 'none' })), 'start');
+  assert.equal(sheetStep(open({ sheet_stage: 'options_ready' })), 'pick');
+  assert.equal(sheetStep(open({ sheet_stage: 'master_picked' })), 'turnaround');
+  assert.equal(sheetStep(open({ sheet_stage: 'turnaround_ready' })), 'relock');
+  assert.equal(sheetStep(open({ sheet_stage: 'master_picked', sheet_jobs: [job('head_sheet', 'running', 'w9')] })), 'working');
+  assert.equal(sheetStep({ locked: true, sheet_reopen: false, sheet_stage: 'turnaround_ready', sheet_jobs: [] }), 'locked');
+  assert.equal(sheetStep({ sheet_reopen: true, sheet_stage: 'turnaround_ready', sheet_jobs: [] }), 'approve');
+  assert.match(SHEET_STEP_TEXT.relock, /admin locks/);
+  assert.match(REOPENED_TEXT, /words stay locked/);
+  assert.match(REOPENED_TEXT, /archived pictures/);
+});
+
+test('the admin sheet actions send the reason, and only a dry-run relock may lock stand-in pictures', () => {
+  const stand_ins = { images: [image('master', { placeholder: true })] };
+  const real = { images: [image('master')] };
+  assert.deepEqual(sheetAdminBody('reopen', '  words revised ', stand_ins, true), { reason: 'words revised' });
+  assert.deepEqual(sheetAdminBody('cancel', 'kept the old one', real, false), { reason: 'kept the old one' });
+  assert.deepEqual(sheetAdminBody('relock', 'approved', stand_ins, true), { reason: 'approved', allow_placeholder: true });
+  assert.deepEqual(sheetAdminBody('relock', 'approved', stand_ins, false), { reason: 'approved', allow_placeholder: false });
+  assert.deepEqual(sheetAdminBody('relock', 'approved', real, true), { reason: 'approved', allow_placeholder: false });
+  assert.deepEqual(sheetAdminBody('reopen', undefined, real, false), { reason: '' });
 });
 
 test('the sheet step follows the version: start, working, pick, turnaround, approve, locked', () => {
