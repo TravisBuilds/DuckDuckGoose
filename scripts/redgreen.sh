@@ -5500,22 +5500,23 @@ test_mutation 809 "identity judge: answers keyed by the outfit the shot names" \
     "tests/test_show_profile_all_human.py::test_the_identity_judge_compares_the_clothes_with_the_outfit_the_shot_names" \
     sed -i '/^    def key(self)/,/^        return key$/ s/^        if self\.wardrobe:$/        if False:  # MUTATED/'
 
-# 810: only who may change the cast library adds a place or an outfit
-test_mutation 810 "places and outfits: only a library writer adds one" \
+# 810: a series library's place or outfit is added only by the series owner (the app-wide guard checks
+# only the episode owner)
+test_mutation 810 "places and outfits: only the series owner adds one to a series library" \
     "api/cast_routes.py" \
-    "tests/test_reference_sheets_api.py::test_places_and_outfits_follow_the_cast_library_rules" \
+    "tests/test_reference_sheets_api.py::test_a_series_library_s_places_need_the_series_owner" \
     sed -i '/^async def create_reference(/,/^create_reference\.allow_members/ s/^    await _require_library_writer(library, authorization, studio_admin_token)$/    pass  # MUTATED/'
 
-# 811: only who may change the cast library edits a place or an outfit
-test_mutation 811 "places and outfits: only a library writer edits one" \
+# 811: a series library's place or outfit is edited only by the series owner
+test_mutation 811 "places and outfits: only the series owner edits one of a series library" \
     "api/cast_routes.py" \
-    "tests/test_reference_sheets_api.py::test_places_and_outfits_follow_the_cast_library_rules" \
+    "tests/test_reference_sheets_api.py::test_a_series_library_s_places_need_the_series_owner" \
     sed -i '/^async def update_reference(/,/^update_reference\.allow_members/ s/^    await _require_library_writer(library, authorization, studio_admin_token)$/    pass  # MUTATED/'
 
-# 812: only who may change the cast library adds a place or an outfit from a photo
-test_mutation 812 "places and outfits: only a library writer adds one from a photo" \
+# 812: a series library's place or outfit is added from a photo only by the series owner
+test_mutation 812 "places and outfits: only the series owner adds one from a photo to a series library" \
     "api/cast_routes.py" \
-    "tests/test_reference_sheets_api.py::test_places_and_outfits_follow_the_cast_library_rules" \
+    "tests/test_reference_sheets_api.py::test_a_series_library_s_places_need_the_series_owner" \
     sed -i '/^async def create_reference_with_picture(/,/^create_reference_with_picture\.allow_members/ s/^    await _require_library_writer(library, authorization, studio_admin_token)$/    pass  # MUTATED/'
 
 # 813: a cast entry keeps the outfit version it names
