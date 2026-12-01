@@ -814,6 +814,14 @@ async def test_the_identity_judge_compares_the_clothes_with_the_outfit_the_shot_
         assert "another outfit" not in call["text"], "a shot without an outfit asks as before"
     for call in fake.calls:
         assert not assumed_words(call["system"]) and not assumed_words(call["text"]), call["text"]
+    from dataclasses import replace
+
+    from hfvg.qc.identity import locked_cast_criteria
+    (moderator,), _ = locked_cast_criteria(EP, metas["S03"])
+    assert moderator.wardrobe.startswith("Election night suit (outfit): a burgundy trouser suit")
+    assert moderator.key() == {**replace(moderator, wardrobe="").key(), "wardrobe": moderator.wardrobe}
+    plain, _ = locked_cast_criteria(EP, metas["S02"])
+    assert plain and all(c.wardrobe == "" and "wardrobe" not in c.key() for c in plain)
 
 
 async def test_a_style_note_follows_the_judges_instructions_and_keys_their_answers(judged, satire, tmp_path):
