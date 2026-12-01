@@ -229,8 +229,9 @@ def parse_shots(data: Any, profile: ShowProfile | None = None) -> dict[str, dict
 
 
 def _parse_cast_fields(item: dict, sid: str, plan: dict[str, Any]) -> None:
-    """Optional ``cast`` (who is in frame, hfvg.cast_prompt), ``props`` and ``place`` (what and where,
-    from the props and places library) and ``allow_text`` (this shot may show on-image text).
+    """Optional ``cast`` (who is in frame and the outfits they wear, hfvg.cast_prompt), ``props`` and
+    ``place`` (what and where, from the props and places library or a place of the cast library, with
+    ``place_version`` for one of its versions) and ``allow_text`` (this shot may show on-image text).
     Absent keys leave the plan exactly as before."""
     try:
         cast = parse_cast_request(item.get("cast"), sid)
@@ -243,6 +244,13 @@ def _parse_cast_fields(item: dict, sid: str, plan: dict[str, Any]) -> None:
         plan["props"] = props
     if place:
         plan["place"] = place
+    if "place_version" in item:
+        version = item["place_version"]
+        if not place:
+            raise ShotDataError(f"shots.json shot {sid}: place_version needs a place")
+        if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+            raise ShotDataError(f"shots.json shot {sid}: place_version must be a positive integer, got {version!r}")
+        plan["place_version"] = version
     if "allow_text" in item:
         if not isinstance(item["allow_text"], bool):
             raise ShotDataError(f"shots.json shot {sid}: allow_text must be true or false")

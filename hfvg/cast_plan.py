@@ -13,11 +13,21 @@ and the Cast panel's preview. Per shot with a cast:
 - ``shot_meta["cast"]``: per character its id, version and locked description clause (the still
   submit injects it, the lint requires it), and ``shot_meta["text_policy"]``.
 
-A shot's ``props`` and ``place`` (hfvg.prop_store) are planned with it: their photos share the same
-room (after the first picture of each character, each place and prop gets its main photo before
-anyone's second picture; whatever does not fit goes into the grid sheet), and
-``shot_meta["props"]`` holds the place, then the props, each with its clause. Shots without props
-or a place get no ``props`` key, so cast-only shots plan exactly as before.
+A shot's ``props`` and ``place`` (hfvg.prop_store) are planned with it, and so are the reference
+places and outfits of the cast library (hfvg.cast_store: a ``place`` naming a reference place, a
+cast entry's ``outfit``). Their pictures share the same room. Ref priority when they do not all fit:
+
+1. the lineup (two or more characters in frame);
+2. each character's first identity picture;
+3. each worn outfit's first picture (its locked main view, else its primary photo);
+4. the place's first picture (a reference place's locked main view, else a props-library place's photo);
+5. each prop's first photo;
+6. then everyone's further pictures, in the same order (characters, outfits, place, props);
+
+whatever does not fit goes into the grid sheet in the last slot (at most GRID_MAX_TILES tiles; the
+rest are reported, never dropped silently). ``shot_meta["props"]`` holds the place, then the outfits
+(each saying who wears it), then the props, each with its clause. Shots without props, a place or an
+outfit get no ``props`` key, so cast-only shots plan exactly as before.
 
 Composite images (lineup, grid) are built locally with Pillow (no text, no spend), content-addressed
 under ``<cast root>/composites`` so the same inputs always give the same key and file.
@@ -38,7 +48,7 @@ from pathlib import Path
 from typing import Any
 
 from hfvg import cast_store, model_caps, prop_store
-from hfvg.cast_prompt import CAST_KEY_PREFIX, is_cast_key, parse_text_policy, prop_clause
+from hfvg.cast_prompt import CAST_KEY_PREFIX, is_cast_key, parse_text_policy, prop_clause, worn_clause
 
 logger = logging.getLogger(__name__)
 
@@ -264,15 +274,17 @@ def _role_name(image: dict) -> str:
 
 
 def _plan_props(sid: str, plan: dict, items: dict[str, dict], where: str, errors: list[str],
-                shot_report: dict) -> tuple[list[dict], list[dict]]:
+                shot_report: dict, *, place_planned: bool = False) -> tuple[list[dict], list[dict]]:
     """The shot's place and props: (``shot_meta["props"]`` entries, [{"name", "images"}] for the
     refs), the place first. An unknown id, or a prop picked as the place (or the other way round),
-    is an error."""
-    wanted = ([(plan["place"], "place")] if plan.get("place") else []) + [(s, "prop") for s in plan.get("props") or []]
+    is an error. ``place_planned``: the place is a reference place of the cast library, planned
+    already (_plan_reference)."""
+    place = [] if place_planned or not plan.get("place") else [(plan["place"], "place")]
+    wanted = place + [(s, "prop") for s in plan.get("props") or []]
     if not wanted:
         return [], []
     picked, things = [], []
-    shot_report["props"] = []
+    shot_report.setdefault("props", [])
     for slug, kind in wanted:
         item = items.get(slug)
         if item is None:
@@ -292,6 +304,58 @@ def _plan_props(sid: str, plan: dict, items: dict[str, dict], where: str, errors
         shot_report["props"].append({"slug": slug, "kind": kind, "name": item["name"],
                                      "images": [p["image_id"] for p in photos]})
     return picked, things
+
+
+def _ordered_views(images: list[dict], view_roles: list[str]) -> list[dict]:
+    """A reference asset's pictures with its further views in the show's sheet order."""
+    order = {role: i for i, role in enumerate(view_roles)}
+    return sorted(images, key=lambda i: (order.get(i.get("role"), len(order)), i.get("role") or ""))
+
+
+def _plan_reference(sid: str, asset: dict, number: int | None, what: str, verified: dict, report: dict,
+                    shot_report: dict, live: bool, view_roles: dict[str, list[str]]) -> tuple[dict, dict] | None:
+    """One reference place or outfit of a shot: (``shot_meta["props"]`` entry, {"name", "images"}), or
+    None after recording why it cannot be planned. Its pictures: the locked sheet of the version (main
+    view, then its further views), else its photos; a broken lock is an error, as for a character."""
+    number = number or asset["default_version"]
+    version = next((v for v in asset["versions"] if v["version"] == number), None)
+    if version is None:
+        report["errors"].append(f"shot {sid}: {what} {asset['name']} has no version {number}")
+        return None
+    if version["locked"]:
+        key = (asset["character_id"], number)
+        if key not in verified:
+            verified[key] = cast_store.verify_lock(asset["character_id"], number)
+        if verified[key]:
+            report["errors"].extend(f"shot {sid}: {p}" for p in verified[key])
+            return None
+    images, notes = cast_store.identity_images(asset, version, live=live)
+    images = _ordered_views(images, view_roles.get(asset["kind"]) or [])
+    shot_report["notes"].extend(notes)
+    if not images:
+        shot_report["notes"].append(f"{asset['name']} has no picture yet: only the description is used")
+    entry = {"slug": asset["slug"], "kind": asset["kind"], "name": asset["name"],
+             "clause": cast_store.version_clause(asset, version), "version": number, "locked": bool(version["locked"])}
+    shot_report.setdefault("props", []).append({"slug": asset["slug"], "kind": asset["kind"], "name": asset["name"],
+                                                "version": number, "locked": bool(version["locked"]),
+                                                "images": [i["image_id"] for i in images]})
+    return entry, {"name": asset["name"], "images": images}
+
+
+def _view_roles(episode_id: str, report: dict) -> dict[str, list[str]]:
+    """The further view roles of a place and of an outfit in the episode's show (sheet order)."""
+    from hfvg.show_profile import NEUTRAL_REFERENCE_SHEETS, ShowProfileError, resolve_show_profile
+    try:
+        profile = resolve_show_profile(episode_id)
+        sheets = {kind: profile.reference_sheet(kind) for kind in cast_store.REFERENCE_KINDS}
+    except ShowProfileError as e:
+        report["notes"].append(f"the show profile does not load ({e}); the neutral sheet order is used")
+        sheets = dict(NEUTRAL_REFERENCE_SHEETS)
+    return {kind: [cast_store.view_role(v.id) for v in sheet.views[1:]] for kind, sheet in sheets.items()}
+
+
+def _wants_references(plan: dict) -> bool:
+    return bool(plan.get("place")) or any(isinstance(c, dict) and c.get("outfit") for c in plan.get("cast") or [])
 
 
 def plan_cast(episode_id: str, plans: dict[str, dict[str, Any]], *, live: bool,
@@ -323,6 +387,9 @@ def plan_cast(episode_id: str, plans: dict[str, dict[str, Any]], *, live: bool,
     characters = {c["slug"]: c for c in cast_store.list_characters(library)}
     items = ({i["slug"]: i for i in prop_store.list_items(library)}
              if any(plans[sid].get("props") or plans[sid].get("place") for sid in cast_shots) else {})
+    wants_references = any(_wants_references(plans[sid]) for sid in cast_shots)
+    references = {r["slug"]: r for r in cast_store.list_references(library)} if wants_references else {}
+    view_roles = _view_roles(episode_id, report) if references else {}
     try:
         cap = still_ref_cap()
     except (model_caps.UnknownModelError, ValueError) as e:
@@ -332,7 +399,7 @@ def plan_cast(episode_id: str, plans: dict[str, dict[str, Any]], *, live: bool,
     for sid in cast_shots:
         plan = plans[sid]
         shot_report: dict[str, Any] = {"characters": [], "refs": [], "notes": []}
-        entries, chars = [], []
+        entries, chars, worn, worn_things = [], [], [], []
         for req in plan.get("cast") or []:
             character = characters.get(req["character"])
             if character is None:
@@ -363,7 +430,33 @@ def plan_cast(episode_id: str, plans: dict[str, dict[str, Any]], *, live: bool,
             shot_report["characters"].append({"character": character["slug"], "version": number,
                                               "name": character["name"], "locked": bool(version["locked"]),
                                               "images": [i["image_id"] for i in images]})
-        picked, things = _plan_props(sid, plan, items, where, report["errors"], shot_report)
+            if req.get("outfit"):
+                planned = _plan_outfit(sid, req, character, references, where, verified, report, shot_report,
+                                       live, view_roles)
+                if planned is not None:
+                    worn.append(planned[0])
+                    worn_things.append(planned[1])
+        place_entry, place_things = [], []
+        place_ref = references.get(plan.get("place") or "")
+        if place_ref is not None and place_ref["kind"] != "place":
+            report["errors"].append(f"shot {sid}: {place_ref['name']} is an {place_ref['kind']}, not a place; "
+                                    "name it as the outfit a character wears")
+        elif place_ref is not None:
+            planned = _plan_reference(sid, place_ref, plan.get("place_version"), "place", verified, report,
+                                      shot_report, live, view_roles)
+            if planned is not None:
+                place_entry, place_things = [planned[0]], [planned[1]]
+        elif plan.get("place_version"):
+            report["errors"].append(f"shot {sid}: place_version names a version of a place of the cast library; "
+                                    f"{plan['place']!r} is not one")
+        picked, things = _plan_props(sid, plan, items, where, report["errors"], shot_report,
+                                     place_planned=place_ref is not None)
+        if place_ref is None:
+            place_entry = [p for p in picked if p["kind"] == "place"]
+            place_things, things = things[:len(place_entry)], things[len(place_entry):]
+            picked = picked[len(place_entry):]
+        things = worn_things + place_things + things
+        picked = place_entry + worn + picked
         explicit = len(plan.get("ref_keys") or [])
         budget = cap - RESERVED_SLOTS - explicit
         chosen, notes = _choose_refs(chars, budget, materialize, things)
@@ -378,13 +471,36 @@ def plan_cast(episode_id: str, plans: dict[str, dict[str, Any]], *, live: bool,
         meta = dict(plan["shot_meta"])
         if plan.get("cast"):
             meta["cast"] = entries
-        if plan.get("props") or plan.get("place"):
+        if plan.get("props") or plan.get("place") or worn:
             meta["props"] = picked
         plan["shot_meta"] = meta
         report["shots"][sid] = shot_report
         for note in shot_report["notes"]:
             logger.info("cast plan %s/%s: %s", episode_id, sid, note)
     return report
+
+
+def _plan_outfit(sid: str, req: dict, character: dict, references: dict, where: str, verified: dict, report: dict,
+                 shot_report: dict, live: bool, view_roles: dict) -> tuple[dict, dict] | None:
+    """The outfit a cast entry's character wears: an outfit of the cast library, worn only by the
+    character it is linked to (when it is linked to one)."""
+    outfit = references.get(req["outfit"])
+    if outfit is None or outfit["kind"] != "outfit":
+        what = f"is a {outfit['kind']}, not an outfit" if outfit else f"is not in the outfits of {where}"
+        report["errors"].append(f"shot {sid}: outfit {req['outfit']!r} {what} (add it in the Cast panel, Outfits)")
+        return None
+    if outfit.get("wearer_id") and outfit["wearer_id"] != character["character_id"]:
+        report["errors"].append(f"shot {sid}: {outfit['name']} is linked to another character; "
+                                f"{character['name']} cannot wear it")
+        return None
+    planned = _plan_reference(sid, outfit, req.get("outfit_version"), "outfit", verified, report, shot_report,
+                              live, view_roles)
+    if planned is None:
+        return None
+    entry, thing = planned
+    entry = {**entry, "clause": worn_clause(entry["clause"], character["name"]), "wearer": character["slug"]}
+    shot_report["props"][-1]["wearer"] = character["slug"]
+    return entry, thing
 
 
 def split_keys(keys: list[str]) -> tuple[list[str], list[str]]:

@@ -33,7 +33,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from hfvg.cast_prompt import SLUG_RE, character_clause, slugify
+from hfvg.cast_prompt import SLUG_RE, character_clause, reference_clause, slugify
 from hfvg.genre_presets import Gate
 from hfvg.paths import data_dir
 
@@ -90,6 +90,38 @@ ROLES = (UPLOAD_ROLE, OPTION_ROLE, *SHEET_ROLES)
 IDENTITY_ORDER = (MASTER_ROLE, HEAD_ROLE, "turnaround_three_quarter", "turnaround_side", "turnaround_back",
                   "turnaround_front")
 SHEET_STAGES = ("none", "options_ready", "master_picked", "turnaround_ready")
+
+# Reference assets: places and outfits live in the cast library as entries of their kind
+# (cast_reference_kinds), with the same versions, uploads, sheet steps, locks, revisions and reopens as
+# a character. Their sheet is a main view picked from options (MASTER_ROLE) and the further views of
+# the show profile's sheet.place / sheet.outfit (``view_<id>``, in place of the turnaround). An entry
+# without a kind row is a character; character listings never include references.
+CHARACTER_KIND = "character"
+REFERENCE_KINDS = ("place", "outfit")
+ASSET_KINDS = (CHARACTER_KIND, *REFERENCE_KINDS)
+MAX_REFERENCES_PER_KIND = 40
+VIEW_ROLE_PREFIX = "view_"
+VIEW_ROLE_RE = re.compile(r"^view_[a-z][a-z0-9_]{0,23}$")
+# A WHERE condition on cast_characters rows: characters only (no places or outfits)
+CHARACTERS_ONLY_SQL = "character_id NOT IN (SELECT character_id FROM cast_reference_kinds)"
+_SHEET_SQL = f"(role IN ({', '.join('?' for _ in SHEET_ROLES)}) OR role LIKE 'view\\_%' ESCAPE '\\')"
+_FURTHER_SQL = f"(role IN ({', '.join('?' for _ in (*TURNAROUND_ROLES, HEAD_ROLE))}) OR role LIKE 'view\\_%' ESCAPE '\\')"
+
+
+def is_view_role(role: Any) -> bool:
+    return isinstance(role, str) and bool(VIEW_ROLE_RE.match(role))
+
+
+def is_sheet_role(role: Any) -> bool:
+    """A picture of a sheet a lock covers: a character's master, turnaround and head sheet, or a place's
+    or outfit's main view (master) and further views."""
+    return role in SHEET_ROLES or is_view_role(role)
+
+
+def _role_rank(role: str) -> tuple[int, str]:
+    """Identity order: the character roles as IDENTITY_ORDER, a reference's further views after its main
+    view (by name; the planner puts them in the show's view order)."""
+    return (IDENTITY_ORDER.index(role), "") if role in IDENTITY_ORDER else (len(IDENTITY_ORDER), role)
 
 
 class CastError(ValueError):
@@ -173,8 +205,8 @@ def _env_int(name: str, default: int) -> int:
 
 @contextmanager
 def connect(path: str | None = None) -> Iterator[sqlite3.Connection]:
-    """A connection with the cast, props, universe, concept frame, kept start, character body and sheet
-    reopen tables present (the migrations run if this DB never had them)."""
+    """A connection with the cast, props, universe, concept frame, kept start, character body, sheet
+    reopen and reference kind tables present (the migrations run if this DB never had them)."""
     from hfvg.migrations import (
         apply_cast_library_sync,
         apply_cast_sheet_pose_sync,
@@ -182,6 +214,7 @@ def connect(path: str | None = None) -> Iterator[sqlite3.Connection]:
         apply_concept_frames_sync,
         apply_kept_starts_sync,
         apply_props_library_sync,
+        apply_reference_sheets_sync,
         apply_universe_board_sync,
         apply_universe_story_sync,
         apply_universe_sync,
@@ -201,6 +234,7 @@ def connect(path: str | None = None) -> Iterator[sqlite3.Connection]:
         apply_kept_starts_sync(conn)
         apply_cast_sheet_pose_sync(conn)
         apply_cast_sheet_reopen_sync(conn)
+        apply_reference_sheets_sync(conn)
         yield conn
     finally:
         conn.close()
@@ -324,6 +358,12 @@ def link_episode(episode_id: str, series_id: str | None, actor: str | None = Non
             raise CastNotFound(f"Series {series_id} not found")
         if current and current[0] == series_id:
             return {"episode_id": episode_id, "series_id": series_id, "moved_characters": [], "moved_props": []}
+        clash = sorted((place_slugs(conn, ("episode", episode_id), "cast") & place_slugs(conn, ("series", series_id), "props"))
+                       | (place_slugs(conn, ("episode", episode_id), "props")
+                          & place_slugs(conn, ("series", series_id), "cast")))
+        if clash:
+            raise CastConflict(f"The series already has places with the ids {clash}; delete this episode's copies "
+                               "(and use the series' places) before adding it to the series")
         moved = _move_to_series(conn, "cast_characters", episode_id, series_id, (
             "The series already has characters with the ids {clash}; delete this episode's copies (and use "
             "the series' characters) before adding it to the series"))
@@ -352,13 +392,28 @@ def _move_to_series(conn, table: str, episode_id: str, series_id: str, clash_mes
     return own
 
 
+def place_slugs(conn, library: tuple[str, str], source: str) -> set[str]:
+    """The place ids of a library: its reference places ("cast") or its props library places ("props").
+    A shot's ``place`` names one of either, so an id is never used by both."""
+    if source == "cast":
+        sql = ("SELECT c.slug FROM cast_characters c JOIN cast_reference_kinds r ON r.character_id = c.character_id "
+               "WHERE c.library_kind = ? AND c.library_id = ? AND r.kind = 'place'")
+    else:
+        sql = "SELECT slug FROM prop_items WHERE library_kind = ? AND library_id = ? AND kind = 'place'"
+    return {r[0] for r in conn.execute(sql, library)}
+
+
 # ------------------------------------------------------------------------------------- characters
 
-def _character_row(conn, character_id: str) -> sqlite3.Row:
+def _character_row(conn, character_id: str) -> dict:
+    """The cast_characters row with its ``kind`` (character, place or outfit) and an outfit's
+    ``wearer_id`` (the character it is linked to; None for any other entry)."""
     row = conn.execute("SELECT * FROM cast_characters WHERE character_id = ?", (character_id,)).fetchone()
     if not row:
         raise CastNotFound(f"Character {character_id} not found")
-    return row
+    ref = conn.execute("SELECT kind, wearer_id FROM cast_reference_kinds WHERE character_id = ?",
+                       (character_id,)).fetchone()
+    return {**dict(row), "kind": ref["kind"] if ref else CHARACTER_KIND, "wearer_id": ref["wearer_id"] if ref else None}
 
 
 def _version_row(conn, character_id: str, version: int) -> sqlite3.Row:
@@ -386,9 +441,10 @@ def _reopen(conn, character_id: str, version: int) -> dict:
                                      (character_id, version)).fetchone())
 
 
-def _unique_slug(conn, kind: str, library_id: str, wanted: str) -> str:
+def _unique_slug(conn, kind: str, library_id: str, wanted: str, also_taken: frozenset | set = frozenset()) -> str:
     taken = {r[0] for r in conn.execute(
         "SELECT slug FROM cast_characters WHERE library_kind = ? AND library_id = ?", (kind, library_id))}
+    taken |= set(also_taken)
     if wanted not in taken:
         return wanted
     for n in range(2, 100):
@@ -477,28 +533,56 @@ def _set_body(conn, character_id: str, fields: dict, actor: str | None) -> dict:
     return changes
 
 
+def _count_kind(conn, library: tuple[str, str], asset_kind: str) -> int:
+    if asset_kind == CHARACTER_KIND:
+        return conn.execute("SELECT COUNT(*) FROM cast_characters c WHERE c.library_kind = ? AND c.library_id = ? AND "
+                            "NOT EXISTS (SELECT 1 FROM cast_reference_kinds r WHERE r.character_id = c.character_id)",
+                            library).fetchone()[0]
+    return conn.execute("SELECT COUNT(*) FROM cast_characters c JOIN cast_reference_kinds r ON "
+                        "r.character_id = c.character_id WHERE c.library_kind = ? AND c.library_id = ? AND r.kind = ?",
+                        (*library, asset_kind)).fetchone()[0]
+
+
 def _insert_character(conn, library: tuple[str, str], fields: dict, actor: str | None,
-                      episode_id: str | None) -> str:
-    """The character row and its version 1, inside the caller's transaction. Returns the character id."""
+                      episode_id: str | None, *, asset_kind: str = CHARACTER_KIND, wearer_id: str | None = None) -> str:
+    """The character row (or place or outfit: ``asset_kind``) and its version 1, inside the caller's
+    transaction. Returns the character id. A place's id is also kept clear of the props library's places."""
     kind, library_id = library
     cid = _new_id("ch")
     now = _now()
-    count = conn.execute("SELECT COUNT(*) FROM cast_characters WHERE library_kind = ? AND library_id = ?",
-                         (kind, library_id)).fetchone()[0]
-    if count >= MAX_CHARACTERS_PER_LIBRARY:
+    count = _count_kind(conn, library, asset_kind)
+    if asset_kind == CHARACTER_KIND and count >= MAX_CHARACTERS_PER_LIBRARY:
         raise CastConflict(f"This cast already has {count} characters (the limit is {MAX_CHARACTERS_PER_LIBRARY})")
+    if asset_kind != CHARACTER_KIND and count >= MAX_REFERENCES_PER_KIND:
+        raise CastConflict(f"This library already has {count} {asset_kind}s (the limit is {MAX_REFERENCES_PER_KIND})")
+    prop_places = place_slugs(conn, library, "props") if asset_kind == "place" else set()
     slug = fields["slug"]
     if slug is not None:
-        if conn.execute("SELECT 1 FROM cast_characters WHERE library_kind = ? AND library_id = ? AND slug = ?",
-                        (kind, library_id, slug)).fetchone():
-            raise CastConflict(f"A character with the id {slug!r} already exists in this cast")
+        taken = conn.execute("SELECT character_id FROM cast_characters WHERE library_kind = ? AND library_id = ? "
+                             "AND slug = ?", (kind, library_id, slug)).fetchone()
+        if taken:
+            other = _character_row(conn, taken[0])["kind"]
+            if other == CHARACTER_KIND:
+                raise CastConflict(f"A character with the id {slug!r} already exists in this cast")
+            raise CastConflict(f"A {other} with the id {slug!r} already exists in this library")
+        if slug in prop_places:
+            raise CastConflict(f"The props library already has a place with the id {slug!r}; use it, or pick "
+                               "another id")
     else:
-        slug = _unique_slug(conn, kind, library_id, slugify(fields["name"]))
+        slug = _unique_slug(conn, kind, library_id, slugify(fields["name"]), prop_places)
     conn.execute("INSERT INTO cast_characters (character_id, library_kind, library_id, slug, name, role, "
                  "description, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                  (cid, kind, library_id, slug, fields["name"], fields["role"], fields["description"], actor, now, now))
     conn.execute("INSERT INTO cast_versions (character_id, version, label, outfit, created_by, created_at, "
                  "updated_at) VALUES (?, 1, 'Default', ?, ?, ?, ?)", (cid, fields["outfit"], actor, now, now))
+    if asset_kind != CHARACTER_KIND:
+        conn.execute("INSERT INTO cast_reference_kinds (character_id, kind, wearer_id, created_at, updated_at) "
+                     "VALUES (?, ?, ?, ?, ?)", (cid, asset_kind, wearer_id, now, now))
+        audit(conn, actor, "reference_create", episode_id=episode_id, character_id=cid,
+              series_id=library_id if kind == "series" else None,
+              details={"kind": asset_kind, "slug": slug, "name": fields["name"],
+                       **({"wearer_id": wearer_id} if wearer_id else {})})
+        return cid
     body = _set_body(conn, cid, fields.get("body") or {}, actor)
     audit(conn, actor, "character_create", episode_id=episode_id, character_id=cid,
           series_id=library_id if kind == "series" else None,
@@ -556,10 +640,151 @@ def create_character_with_upload(library: tuple[str, str], name: str, role: str,
 
 
 def find_character(library: tuple[str, str], slug: str) -> dict | None:
+    """The character with this id in the library (a place or an outfit is not a character: None)."""
     with connect() as conn:
-        row = conn.execute("SELECT character_id FROM cast_characters WHERE library_kind = ? AND library_id = ? "
-                           "AND slug = ?", (library[0], library[1], slug)).fetchone()
+        row = conn.execute("SELECT character_id FROM cast_characters c WHERE library_kind = ? AND library_id = ? "
+                           "AND slug = ? AND NOT EXISTS (SELECT 1 FROM cast_reference_kinds r WHERE "
+                           "r.character_id = c.character_id)", (library[0], library[1], slug)).fetchone()
     return get_character(row[0]) if row else None
+
+
+# ------------------------------------------------------------------------------- places and outfits
+
+def _reference_kind(kind: Any) -> str:
+    if kind not in REFERENCE_KINDS:
+        raise CastError(f"kind must be one of {', '.join(REFERENCE_KINDS)}")
+    return kind
+
+
+def _reference_fields(name: str, description: str, details: str, slug: str | None) -> dict:
+    fields = _character_fields(name, "", description, details, slug)
+    fields["body"] = {}
+    return fields
+
+
+def _wearer(conn, library: tuple[str, str], kind: str, wearer_id: Any) -> str | None:
+    """The character an outfit is linked to: a character of the same library (None: not linked)."""
+    if wearer_id in (None, ""):
+        return None
+    if kind != "outfit":
+        raise CastError("Only an outfit is linked to a character")
+    try:
+        row = _character_row(conn, str(wearer_id))
+    except CastNotFound:
+        raise CastError("An outfit is linked to a character of the same cast") from None
+    if row["kind"] != CHARACTER_KIND or (row["library_kind"], row["library_id"]) != tuple(library):
+        raise CastError("An outfit is linked to a character of the same cast")
+    return row["character_id"]
+
+
+def create_reference(library: tuple[str, str], kind: str, name: str, description: str = "", details: str = "",
+                     slug: str | None = None, actor: str | None = None, *, episode_id: str | None = None,
+                     wearer_id: str | None = None) -> dict:
+    """A new place or outfit (``kind``) with version 1 in the library, made and locked like a character:
+    ``details`` are its version's own words (the outfit text of a character version). An outfit may be
+    linked to a character of the library (``wearer_id``); only that character may then wear it."""
+    kind = _reference_kind(kind)
+    fields = _reference_fields(name, description, details, slug)
+    with connect() as conn, _tx(conn):
+        wearer = _wearer(conn, library, kind, wearer_id)
+        cid = _insert_character(conn, library, fields, actor, episode_id, asset_kind=kind, wearer_id=wearer)
+    return get_character(cid)
+
+
+def create_reference_with_upload(library: tuple[str, str], kind: str, name: str, description: str, data: bytes, *,
+                                 filename: str | None, attestation: dict, actor: str | None,
+                                 episode_id: str | None = None, wearer_id: str | None = None) -> dict:
+    """A new place or outfit whose version 1 starts from a reference photo, in one step (as
+    create_character_with_upload)."""
+    kind = _reference_kind(kind)
+    fields = _reference_fields(name, description, "", None)
+    info = inspect_image(data)
+    with connect() as conn:
+        with _tx(conn):
+            wearer = _wearer(conn, library, kind, wearer_id)
+            cid = _insert_character(conn, library, fields, actor, episode_id, asset_kind=kind, wearer_id=wearer)
+            image_id, _ = _store_image(conn, cid, 1, data, info, role=UPLOAD_ROLE, source="upload", actor=actor,
+                                       filename=filename, attestation=attestation, primary=True)
+            audit(conn, actor, "image_upload", episode_id=episode_id, character_id=cid, image_id=image_id,
+                  details=_upload_details(1, info, filename, attestation))
+    ensure_thumb(info["sha256"], info["ext"])
+    return get_character(cid)
+
+
+def set_wearer(character_id: str, wearer_id: str | None, actor: str | None = None,
+               episode_id: str | None = None) -> dict:
+    """Link an outfit to a character of its library, or unlink it (None). Shots already planned keep
+    their picks; the next plan checks them again."""
+    with connect() as conn, _tx(conn):
+        row = _character_row(conn, character_id)
+        if row["kind"] != "outfit":
+            raise CastError("Only an outfit is linked to a character")
+        wearer = _wearer(conn, (row["library_kind"], row["library_id"]), "outfit", wearer_id)
+        if wearer != row["wearer_id"]:
+            conn.execute("UPDATE cast_reference_kinds SET wearer_id = ?, updated_at = ? WHERE character_id = ?",
+                         (wearer, _now(), character_id))
+            audit(conn, actor, "outfit_wearer", episode_id=episode_id, character_id=character_id,
+                  details={"before": row["wearer_id"], "after": wearer})
+    return get_character(character_id)
+
+
+def list_references(library: tuple[str, str], kind: str | None = None) -> list[dict]:
+    """The places and outfits of the library (``kind``: only that kind), oldest first."""
+    kinds = REFERENCE_KINDS if kind is None else (_reference_kind(kind),)
+    with connect() as conn:
+        ids = [r[0] for r in conn.execute(
+            "SELECT c.character_id FROM cast_characters c JOIN cast_reference_kinds r ON r.character_id = "
+            f"c.character_id WHERE c.library_kind = ? AND c.library_id = ? AND r.kind IN ({', '.join('?' for _ in kinds)}) "
+            "ORDER BY c.created_at, c.slug", (*library, *kinds))]
+    return [get_character(cid) for cid in ids]
+
+
+def find_reference(library: tuple[str, str], kind: str, slug: str) -> dict | None:
+    with connect() as conn:
+        row = conn.execute("SELECT c.character_id FROM cast_characters c JOIN cast_reference_kinds r ON "
+                           "r.character_id = c.character_id WHERE c.library_kind = ? AND c.library_id = ? AND "
+                           "c.slug = ? AND r.kind = ?", (*library, slug, _reference_kind(kind))).fetchone()
+    return get_character(row[0]) if row else None
+
+
+def reference_sheet(kind: str, episode_id: str | None = None):
+    """The show profile's sheet of a place or an outfit (show_profile.ReferenceSheet) for the episode
+    (None: the deployment's show profile). A show.json that does not load is refused."""
+    from hfvg.show_profile import ShowProfileError, resolve_show_profile
+
+    try:
+        return resolve_show_profile(episode_id).reference_sheet(_reference_kind(kind))
+    except ShowProfileError as e:
+        raise CastError(f"The episode's show profile does not load: {e}") from None
+
+
+def view_role(view_id: str) -> str:
+    return VIEW_ROLE_PREFIX + view_id
+
+
+def _further_roles(character: dict, episode_id: str | None, *, strict: bool = True) -> tuple[str, ...]:
+    """The sheet pictures made from the picked main picture: a character's turnaround and head sheet, or
+    a place's or outfit's further views (the show's sheet views after the first). ``strict``: a show
+    profile that does not load is refused, else the neutral sheet's views count."""
+    kind = character.get("kind") or CHARACTER_KIND
+    if kind == CHARACTER_KIND:
+        return (*TURNAROUND_ROLES, HEAD_ROLE)
+    try:
+        sheet = reference_sheet(kind, _show_episode((character["library_kind"], character["library_id"]), episode_id))
+    except CastError:
+        if strict:
+            raise
+        from hfvg.show_profile import NEUTRAL_REFERENCE_SHEETS
+        sheet = NEUTRAL_REFERENCE_SHEETS[kind]
+    return tuple(view_role(v.id) for v in sheet.views[1:])
+
+
+def asset_words(character: dict, description: str, details: str) -> str:
+    """The prompt sentence of a character, place or outfit with these words."""
+    kind = character.get("kind") or CHARACTER_KIND
+    if kind == CHARACTER_KIND:
+        return character_clause(character["name"], description, details)
+    return reference_clause(kind, character["name"], description, details)
 
 
 def update_character(character_id: str, *, name: str | None = None, role: str | None = None,
@@ -580,7 +805,8 @@ def update_character(character_id: str, *, name: str | None = None, role: str | 
         show_episode = _character_episode(character_id)
     body = _body_fields(body_type, sheet_pose, show_episode)
     with connect() as conn, _tx(conn):
-        _character_row(conn, character_id)
+        if _character_row(conn, character_id)["kind"] != CHARACTER_KIND and body:
+            raise CastError("A place or an outfit has no body type or sheet pose")
         body = _set_body(conn, character_id, body, actor)
         if changes or body:
             sets = "".join(f"{k} = ?, " for k in changes)
@@ -615,10 +841,17 @@ def delete_character(character_id: str, actor: str | None = None, *, force: bool
             conn.execute("DELETE FROM character_voices WHERE character_id = ?", (character_id,))
             conn.execute("DELETE FROM cast_character_bodies WHERE character_id = ?", (character_id,))
             conn.execute("DELETE FROM cast_sheet_reopens WHERE character_id = ?", (character_id,))
+            conn.execute("DELETE FROM cast_reference_kinds WHERE character_id = ?", (character_id,))
+            unlinked = [r[0] for r in conn.execute("SELECT character_id FROM cast_reference_kinds WHERE wearer_id = ?",
+                                                   (character_id,))]
+            conn.execute("UPDATE cast_reference_kinds SET wearer_id = NULL, updated_at = ? WHERE wearer_id = ?",
+                         (_now(), character_id))
             conn.execute("DELETE FROM cast_characters WHERE character_id = ?", (character_id,))
             audit(conn, actor, "character_delete_forced" if locked else "character_delete", episode_id=episode_id,
                   character_id=character_id,
                   details={"slug": row["slug"], "name": row["name"], "images": len(images),
+                           **({"kind": row["kind"]} if row["kind"] != CHARACTER_KIND else {}),
+                           **({"outfits_unlinked": unlinked} if unlinked else {}),
                            **({"reason": reason.strip(), "locked_versions": locked} if locked else {}),
                            **({"archived_files_kept": archived} if archived else {})})
         for img in images:
@@ -628,9 +861,11 @@ def delete_character(character_id: str, actor: str | None = None, *, force: bool
 
 
 def list_characters(library: tuple[str, str]) -> list[dict]:
+    """The characters of the library, oldest first (its places and outfits: list_references)."""
     with connect() as conn:
         ids = [r[0] for r in conn.execute(
-            "SELECT character_id FROM cast_characters WHERE library_kind = ? AND library_id = ? "
+            "SELECT character_id FROM cast_characters c WHERE library_kind = ? AND library_id = ? AND NOT EXISTS "
+            "(SELECT 1 FROM cast_reference_kinds r WHERE r.character_id = c.character_id) "
             "ORDER BY created_at, slug", library)]
     return [get_character(cid) for cid in ids]
 
@@ -648,7 +883,7 @@ def get_character(character_id: str) -> dict:
                                                           (character_id,))}
         revisions = _lock_revisions(conn, character_id)
         body = _body(conn, character_id)
-    out = {**dict(row), **body}
+    out = {**row, **body}
     out["versions"] = []
     for v in versions:
         vd = dict(v)
@@ -687,7 +922,7 @@ def version_clause(character: dict, version: dict) -> str:
     """The prompt sentence for this character version: the locked description once locked."""
     if version.get("locked") and version.get("locked_description"):
         return version["locked_description"]
-    return character_clause(character["name"], character.get("description") or "", version.get("outfit") or "")
+    return asset_words(character, character.get("description") or "", version.get("outfit") or "")
 
 
 def create_version(character_id: str, *, label: str = "", outfit: str = "", derive_from_version: int | None = None,
@@ -939,13 +1174,15 @@ def add_generated_image(character_id: str, version: int, data: bytes, *, role: s
     """Store a generated sheet image (refused once the version is locked, unless an admin reopened its
     sheet pictures). Master options keep accumulating; a sheet view replaces the earlier active image
     of the same view (an archived one stays as it is)."""
-    if role not in (OPTION_ROLE, *TURNAROUND_ROLES, HEAD_ROLE, MASTER_ROLE):
+    if role not in (OPTION_ROLE, *TURNAROUND_ROLES, HEAD_ROLE, MASTER_ROLE) and not is_view_role(role):
         raise CastError(f"Unknown sheet image role {role!r}")
     # paid output is already spent: the same floor as the ref QC (>= 256 px), not the upload minimum
     info = inspect_image(data, max_bytes=max(max_upload_bytes(), 40 * 1024 * 1024), min_px=256)
     with connect() as conn:
         with _tx(conn):
-            _character_row(conn, character_id)
+            is_character = _character_row(conn, character_id)["kind"] == CHARACTER_KIND
+            if (is_character and is_view_role(role)) or (not is_character and role in (*TURNAROUND_ROLES, HEAD_ROLE)):
+                raise CastError(f"Sheet image role {role!r} does not belong to this kind of sheet")
             if _require_unlocked(conn, character_id, version, sheet=True)["locked"]:
                 planned = conn.execute("SELECT created_at FROM cast_sheet_jobs WHERE job_id = ?", (job_id,)).fetchone()
                 if planned and planned["created_at"] < _reopen(conn, character_id, version)["sheet_reopen_at"]:
@@ -956,7 +1193,7 @@ def add_generated_image(character_id: str, version: int, data: bytes, *, role: s
                              "AND role = ? AND status = 'active'", (character_id, version, role))
             image_id, _created = _store_image(conn, character_id, version, data, info, role=role, source="generated",
                                               actor=actor, job_id=job_id, placeholder=placeholder)
-            _refresh_stage(conn, character_id, version)
+            _refresh_stage(conn, character_id, version, episode_id)
             audit(conn, actor, "sheet_image_add", episode_id=episode_id, character_id=character_id,
                   image_id=image_id, details={"version": version, "role": role, "job_id": job_id,
                                               "sha256": info["sha256"], "placeholder": placeholder})
@@ -1019,7 +1256,7 @@ def delete_image(image_id: str, actor: str | None = None, *, character_id: str |
                                    (row["character_id"], row["version"], UPLOAD_ROLE)).fetchone()
                 if nxt:
                     conn.execute("UPDATE cast_images SET is_primary = 1 WHERE image_id = ?", (nxt[0],))
-            _refresh_stage(conn, row["character_id"], row["version"])
+            _refresh_stage(conn, row["character_id"], row["version"], episode_id)
             audit(conn, actor, "image_delete", episode_id=episode_id, character_id=row["character_id"],
                   image_id=image_id, details={"version": row["version"], "role": row["role"],
                                               "sha256": row["sha256"]})
@@ -1061,15 +1298,17 @@ def _remove_unreferenced_file(conn, sha256: str, ext: str) -> bool:
 
 # ------------------------------------------------------------------------------------- sheets
 
-def _refresh_stage(conn, character_id: str, version: int) -> str:
+def _refresh_stage(conn, character_id: str, version: int, episode_id: str | None = None) -> str:
     """The version's sheet stage from its active images (none -> options_ready -> master_picked ->
-    turnaround_ready). Locked versions keep their stage, unless their sheet pictures are reopened."""
+    turnaround_ready: the master and every further picture, _further_roles). Locked versions keep their
+    stage, unless their sheet pictures are reopened."""
     row = _version_row(conn, character_id, version)
     if row["locked"] and not _reopen(conn, character_id, version)["sheet_reopen"]:
         return row["sheet_stage"]
     roles = {r[0] for r in conn.execute("SELECT role FROM cast_images WHERE character_id = ? AND version = ? AND "
                                         "status = 'active'", (character_id, version))}
-    if MASTER_ROLE in roles and all(r in roles for r in (*TURNAROUND_ROLES, HEAD_ROLE)):
+    further = _further_roles(_character_row(conn, character_id), episode_id, strict=False)
+    if MASTER_ROLE in roles and all(r in roles for r in further):
         stage = "turnaround_ready"
     elif MASTER_ROLE in roles:
         stage = "master_picked"
@@ -1094,11 +1333,11 @@ def pick_master(character_id: str, version: int, image_id: str, actor: str | Non
         conn.execute("UPDATE cast_images SET role = ? WHERE character_id = ? AND version = ? AND role = ? AND "
                      "status = 'active'", (OPTION_ROLE, character_id, version, MASTER_ROLE))
         conn.execute("UPDATE cast_images SET role = ? WHERE image_id = ?", (MASTER_ROLE, image_id))
-        # a new master makes the old turnaround stale
-        conn.execute("UPDATE cast_images SET status = 'discarded' WHERE character_id = ? AND version = ? AND "
-                     "role IN (?, ?, ?, ?, ?) AND status = 'active'",
+        # a new master makes the old turnaround (or further views) stale
+        conn.execute(f"UPDATE cast_images SET status = 'discarded' WHERE character_id = ? AND version = ? AND "
+                     f"{_FURTHER_SQL} AND status = 'active'",
                      (character_id, version, *TURNAROUND_ROLES, HEAD_ROLE))
-        stage = _refresh_stage(conn, character_id, version)
+        stage = _refresh_stage(conn, character_id, version, episode_id)
         audit(conn, actor, "sheet_pick_master", episode_id=episode_id, character_id=character_id,
               image_id=image_id, details={"version": version, "sha256": row["sha256"]})
     return {"version": version, "master_image_id": image_id, "sheet_stage": stage}
@@ -1106,9 +1345,9 @@ def pick_master(character_id: str, version: int, image_id: str, actor: str | Non
 
 def reject_sheet(character_id: str, version: int, stage: str, actor: str | None = None,
                  episode_id: str | None = None) -> dict:
-    """Throw away the master options ("options"), the turnaround ("turnaround") or the whole sheet
-    ("all") before lock, or while an admin has the sheet pictures reopened (the archived pictures are
-    never touched), so it can be generated again."""
+    """Throw away the master options ("options"), the turnaround or a place's or outfit's further views
+    ("turnaround") or the whole sheet ("all") before lock, or while an admin has the sheet pictures
+    reopened (the archived pictures are never touched), so it can be generated again."""
     if stage == "options":
         roles = (OPTION_ROLE,)
     elif stage == "turnaround":
@@ -1117,23 +1356,25 @@ def reject_sheet(character_id: str, version: int, stage: str, actor: str | None 
         roles = (OPTION_ROLE, MASTER_ROLE, *TURNAROUND_ROLES, HEAD_ROLE)
     else:
         raise CastError("stage must be options, turnaround or all")
+    views = " OR role LIKE 'view\\_%' ESCAPE '\\'" if stage != "options" else ""
     with connect() as conn, _tx(conn):
         _require_unlocked(conn, character_id, version, sheet=True)
         marks = ",".join("?" for _ in roles)
         cur = conn.execute(f"UPDATE cast_images SET status = 'discarded' WHERE character_id = ? AND version = ? AND "
-                           f"status = 'active' AND role IN ({marks})", (character_id, version, *roles))
-        new_stage = _refresh_stage(conn, character_id, version)
+                           f"status = 'active' AND (role IN ({marks}){views})", (character_id, version, *roles))
+        new_stage = _refresh_stage(conn, character_id, version, episode_id)
         audit(conn, actor, "sheet_reject", episode_id=episode_id, character_id=character_id,
               details={"version": version, "stage": stage, "images": cur.rowcount})
     return {"version": version, "discarded": cur.rowcount, "sheet_stage": new_stage}
 
 
-def _lock_snapshot(character: sqlite3.Row | dict, version: sqlite3.Row | dict, images: list) -> dict:
+def _lock_snapshot(character: dict, version: sqlite3.Row | dict, images: list) -> dict:
     """What a lock covers: the character id, the version's text (the locked description carries the
     name and description as locked) and the sheet image hashes. Renaming the character later does
-    not touch a locked version."""
+    not touch a locked version. A place or an outfit adds its kind and its further views (by role);
+    a character's snapshot has neither, so its lock hash is what it always was."""
     by_role = {i["role"]: i["sha256"] for i in images}
-    return {
+    snapshot = {
         "character_id": character["character_id"],
         "slug": character["slug"],
         "version": version["version"],
@@ -1143,6 +1384,11 @@ def _lock_snapshot(character: sqlite3.Row | dict, version: sqlite3.Row | dict, i
         "locked_description": version["locked_description"],
         "images": [{"role": r, "sha256": by_role[r]} for r in IDENTITY_ORDER if r in by_role],
     }
+    kind = character.get("kind") or CHARACTER_KIND
+    if kind != CHARACTER_KIND:
+        snapshot["kind"] = kind
+        snapshot["images"] += [{"role": r, "sha256": by_role[r]} for r in sorted(by_role) if is_view_role(r)]
+    return snapshot
 
 
 def lock_hash(snapshot: dict) -> str:
@@ -1150,8 +1396,8 @@ def lock_hash(snapshot: dict) -> str:
 
 
 def _active_sheet(conn, character_id: str, version: int) -> list[sqlite3.Row]:
-    return conn.execute("SELECT * FROM cast_images WHERE character_id = ? AND version = ? AND status = 'active' "
-                        "AND role IN (?, ?, ?, ?, ?, ?)", (character_id, version, *SHEET_ROLES)).fetchall()
+    return conn.execute(f"SELECT * FROM cast_images WHERE character_id = ? AND version = ? AND status = 'active' "
+                        f"AND {_SHEET_SQL}", (character_id, version, *SHEET_ROLES)).fetchall()
 
 
 def _locked_images(conn, character_id: str, version: int) -> list[sqlite3.Row]:
@@ -1180,7 +1426,7 @@ def locked_sheet(version: dict) -> list[dict]:
         pool = [i for i in images if i.get("image_id") in kept and i.get("status") == ARCHIVED]
     else:
         pool = [i for i in images if i.get("status") == "active"]
-    return sorted((i for i in pool if i.get("role") in SHEET_ROLES), key=lambda i: IDENTITY_ORDER.index(i["role"]))
+    return sorted((i for i in pool if is_sheet_role(i.get("role"))), key=lambda i: _role_rank(i["role"]))
 
 
 def _running_sheet_jobs(conn, character_id: str, version: int) -> list[str]:
@@ -1193,7 +1439,7 @@ def _running_sheet_jobs(conn, character_id: str, version: int) -> list[str]:
 def _sheet_list(images: list) -> list[dict]:
     """Image id, role and sha256 of sheet pictures in identity order (what the audit log keeps)."""
     return [{"image_id": i["image_id"], "role": i["role"], "sha256": i["sha256"]}
-            for i in sorted(images, key=lambda i: IDENTITY_ORDER.index(i["role"]))]
+            for i in sorted(images, key=lambda i: _role_rank(i["role"]))]
 
 
 def approve_version(character_id: str, version: int, actor: str | None = None, *,
@@ -1204,16 +1450,15 @@ def approve_version(character_id: str, version: int, actor: str | None = None, *
     with connect() as conn, _tx(conn):
         character = _character_row(conn, character_id)
         row = _require_unlocked(conn, character_id, version)
-        images = conn.execute("SELECT * FROM cast_images WHERE character_id = ? AND version = ? AND status = 'active' "
-                              "AND role IN (?, ?, ?, ?, ?, ?)",
-                              (character_id, version, *SHEET_ROLES)).fetchall()
+        images = _active_sheet(conn, character_id, version)
         have = {i["role"] for i in images}
-        missing = [r for r in SHEET_ROLES if r not in have]
+        missing = [r for r in (MASTER_ROLE, *_further_roles(character, episode_id)) if r not in have]
         if missing:
-            raise CastConflict("The character sheet is not complete yet: " + ", ".join(_role_label(r) for r in missing))
+            what = "character sheet" if character["kind"] == CHARACTER_KIND else f"{character['kind']} sheet"
+            raise CastConflict(f"The {what} is not complete yet: " + ", ".join(_role_label(r) for r in missing))
         if not allow_placeholder and any(i["placeholder"] for i in images):
             raise CastConflict("This sheet has dry-run placeholder images; generate the real sheet before locking")
-        locked_description = character_clause(character["name"], character["description"], row["outfit"])
+        locked_description = asset_words(character, character["description"], row["outfit"])
         now = _now()
         conn.execute("UPDATE cast_versions SET locked_description = ? WHERE character_id = ? AND version = ?",
                      (locked_description, character_id, version))
@@ -1252,7 +1497,7 @@ def revise_locked_version(character_id: str, version: int, *, description: str, 
         if lock_hash(_lock_snapshot(character, row, images)) != row["lock_hash"]:
             raise CastConflict(f"{character['name']} v{version}: the locked sheet no longer matches its lock hash")
         new_outfit = row["outfit"] if outfit is None else outfit
-        clause = character_clause(character["name"], description, new_outfit)
+        clause = asset_words(character, description, new_outfit)
         if clause == row["locked_description"] and new_outfit == row["outfit"]:
             raise CastError(f"Version {version} is already locked with these words")
         conn.execute("UPDATE cast_versions SET outfit = ?, locked_description = ? WHERE character_id = ? AND version = ?",
@@ -1275,6 +1520,8 @@ def _lock_revisions(conn, character_id: str) -> list[dict]:
 
 
 def _role_label(role: str) -> str:
+    if is_view_role(role):
+        return role[len(VIEW_ROLE_PREFIX):].replace("_", " ") + " view"
     return {"master": "master (front full body)", "turnaround_front": "front view",
             "turnaround_three_quarter": "3/4 view", "turnaround_side": "side view",
             "turnaround_back": "back view", "head_sheet": "head sheet"}.get(role, role)
@@ -1374,7 +1621,7 @@ def relock_sheets(character_id: str, version: int, *, reason: str, actor: str | 
             raise CastConflict("Sheet pictures of this version are still being made; wait for them")
         images = _active_sheet(conn, character_id, version)
         have = {i["role"] for i in images}
-        missing = [r for r in SHEET_ROLES if r not in have]
+        missing = [r for r in (MASTER_ROLE, *_further_roles(character, episode_id)) if r not in have]
         if missing:
             raise CastConflict("The new sheet is not complete yet: " + ", ".join(_role_label(r) for r in missing))
         if not allow_placeholder and any(i["placeholder"] for i in images):
@@ -1411,10 +1658,9 @@ def cancel_reopen_sheets(character_id: str, version: int, *, reason: str, actor:
             raise CastConflict("The archived sheet no longer matches its lock: " + "; ".join(problems))
         if _running_sheet_jobs(conn, character_id, version):
             raise CastConflict("Sheet pictures of this version are being made; wait for them")
-        roles = (OPTION_ROLE, *SHEET_ROLES)
         fresh = conn.execute(f"SELECT COUNT(*) FROM cast_images WHERE character_id = ? AND version = ? AND "
-                             f"status = 'active' AND role IN ({', '.join('?' for _ in roles)})",
-                             (character_id, version, *roles)).fetchone()[0]
+                             f"status = 'active' AND (role = ? OR {_SHEET_SQL})",
+                             (character_id, version, OPTION_ROLE, *SHEET_ROLES)).fetchone()[0]
         if fresh:
             raise CastConflict("New sheet pictures were made since the sheet was reopened; start the sheet over "
                                "first, or lock the new sheet")
@@ -1497,8 +1743,9 @@ def identity_images(character: dict, version: dict, *, live: bool) -> tuple[list
     else:
         chosen = sorted((i for i in images if i["role"] == UPLOAD_ROLE),
                         key=lambda i: (not i.get("is_primary"), i.get("created_at") or "", i["image_id"]))
-        if not chosen and any(i["role"] in SHEET_ROLES for i in images):
-            notes.append(f"{character['name']}: the character sheet is not approved yet, so it is not used")
+        if not chosen and any(is_sheet_role(i["role"]) for i in images):
+            what = "character sheet" if character.get("kind", CHARACTER_KIND) == CHARACTER_KIND else "sheet"
+            notes.append(f"{character['name']}: the {what} is not approved yet, so it is not used")
     if live and any(i.get("placeholder") for i in chosen):
         notes.append(f"{character['name']}: dry-run placeholder images are not used in a live run")
         chosen = [i for i in chosen if not i.get("placeholder")]
