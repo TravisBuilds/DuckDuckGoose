@@ -44,6 +44,7 @@ file in one list.
 | `name` | a label for people | API, logs |
 | `body_presets` | `{id: {label, frame, head, aspects, placeholder}}`: extra body types for character sheets (full-body framing, head-sheet framing, allowed aspect ratios, placeholder size `[w, h]`), next to the built-in `humanoid`, `four_legged` and `other` | `hfvg/cast_sheets.py`, Cast panel |
 | `sheet.lead` | the sentence every text-mode master sheet prompt starts with (default `Character design reference.`) | `hfvg/cast_sheets.py` |
+| `sheet.place`, `sheet.outfit` | how the sheet of a place and of an outfit of the cast library is made (docs/CAST.md, Places and outfits): `lead` (the first sentence of a sheet drawn from the description), `views` (2 to 6 `{id, label, text, aspects}`; the first is the main view, made as options and picked, the others are made from it; `id` is lowercase letters, digits and `_`, at most 24 characters; `text` is the sentence the view's prompt carries, under 300 characters; `aspects` are among `1:1`, `2:3`, `3:2`, `3:4`, `4:3`, `9:16`, `16:9`, the first the model takes is used) and `placeholder` (`[w, h]` of a dry-run stand-in, 256 to 2048). A kind the show leaves out gets the neutral sheet: a place's wide, medium, detail and another-time-of-day views (`Location design reference.`), an outfit's front, back and detail, shown without a wearer (`Wardrobe design reference.`) | `hfvg/cast_sheets.py`, `hfvg/cast_plan.py`, Cast panel |
 | `cast` | `{slug: {role, tags, body, identity_profile}}`: show data about cast-library slugs (the characters themselves stay in the cast library, docs/CAST.md) | lint `role` predicates, identity gate |
 | `identity_profiles` | `{id: {name, label, signs, apparel, hint_signs, state_key, state_features, min_height_fraction, presence, presence_note}}`: the rules the identity judge scores a character by (`signs`: sign -> what the judge compares). A locked character whose `cast` entry names one is judged with it; others use the generic profile | `hfvg/qc/identity.py` |
 | `judges.style_note` | one sentence about the show's look, appended to the headcount and identity judges' instructions and part of their cache key; empty by default (instructions unchanged) | `hfvg/qc/vision_counter.py`, `hfvg/qc/identity.py` |
@@ -95,7 +96,7 @@ id, the identity gate judges their locked looks with the generic signs (or an `i
 entry the show adds), and nothing in its messages or judge requests is about anything it did not
 declare. A montage with nobody in it needs only `{"schema": "hfvg.show/1", "name": "..."}`: every
 other key takes the neutral default (content-policy terms, the clip motion rules, no clause to
-require, no shot flag or flag figure, the neutral sheet lead).
+require, no shot flag or flag figure, the neutral sheet lead, the neutral place and outfit sheets).
 
 A new show ships a `show.json`, even that minimal one (or the deployment sets
 `HFVG_SHOW_PROFILE_PATH`): an episode package with a `prompt_kit.json` or a `shots.json` and no
@@ -145,5 +146,6 @@ comments and file names) for species and first-series words. A hit passes only t
 `tests/show_vocabulary_allowlist.json` with a reason and a `remove_by` date: the compatibility
 layer, the deprecated module name, the optional archetype catalogue (cards tagged
 `catalogue: "animal-pack"`), two motion-QC word lists and the replay-pinned recompose validator.
-The test also proves it can fail (a planted word) and that the neutral default and the all-human
-fixture are free of those words.
+The test also proves it can fail (a planted word) and that the neutral default (with its place and
+outfit sheets and their prompts) and the all-human fixture (with its place and outfit) are free of
+those words.

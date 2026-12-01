@@ -6,15 +6,17 @@ description and reference pictures in one place. Approved character sheets are l
 is in frame, and planning feeds those references and descriptions into every still with that character.
 
 For the creator-facing steps (upload a picture, lock a sheet, put people in shots) see
-[CAST-HOWTO.md](CAST-HOWTO.md). Props and places (things and settings with reference photos) and the
-shot plan editor build on the same library: see [PROPS.md](PROPS.md). A series is shown in the studio
-as a Universe, with its profile, saved voices, creation flow and the lock every episode in it needs
-before it starts: see [WORLDS.md](WORLDS.md).
+[CAST-HOWTO.md](CAST-HOWTO.md). The library also keeps places (locations and sets) and outfits
+(wardrobe) with their own sheets, picked, locked and versioned like a character's: see
+[Places and outfits](#places-and-outfits). Props and places with reference photos only (the props
+library) and the shot plan editor build on the same library: see [PROPS.md](PROPS.md). A series is
+shown in the studio as a Universe, with its profile, saved voices, creation flow and the lock every
+episode in it needs before it starts: see [WORLDS.md](WORLDS.md).
 
 | Piece | Code |
 |---|---|
-| Store: series, characters, versions, images, sheet jobs, audit log | `hfvg/cast_store.py` |
-| Migration `2026-11-cast-library-v1` | `hfvg/migrations.py` |
+| Store: series, characters, places, outfits, versions, images, sheet jobs, audit log | `hfvg/cast_store.py` |
+| Migrations `2026-11-cast-library-v1`, `2026-12-reference-sheets-v1` (places and outfits) | `hfvg/migrations.py` |
 | Prompt rules: `cast` request, character clause, no-text constraint, lint rule 13, draft cast | `hfvg/cast_prompt.py` |
 | Planning: `cast` → refs, ref keys, lineup / grid sheets, `shot_meta` | `hfvg/cast_plan.py` (called by `hfvg/shot_data.py`) |
 | Sheet planning (prompts, refs, model checks, placeholders) | `hfvg/cast_sheets.py` |
@@ -42,6 +44,9 @@ before it starts: see [WORLDS.md](WORLDS.md).
   marked primary), `master_option` (generated look options), `master` (the picked look),
   `turnaround_front`, `turnaround_three_quarter`, `turnaround_side`, `turnaround_back`, `head_sheet`.
   Generated images replaced by a newer try are kept as `discarded` rows; files are never overwritten.
+- **Places and outfits.** Entries of the same library with a `kind` (`place` or `outfit`): the same
+  versions, images, sheet steps and locks, with the views their show lists instead of a turnaround
+  ([Places and outfits](#places-and-outfits)). An entry without a kind is a character.
 
 ## Reference uploads
 
@@ -86,7 +91,9 @@ files to signed-in studio users only (`Cache-Control: private`).
 ```
 
 - `cast`: up to 6 entries, a slug or `{character, version}`. The Cast panel's "Who is in each shot"
-  writes this (`POST /api/episodes/{id}/cast/shots`), and so does the create wizard.
+  writes this (`POST /api/episodes/{id}/cast/shots`), and so does the create wizard. An entry may also
+  name the outfit the character wears in the shot: `{"character": "mara", "outfit": "winter-coat"}`
+  (optionally with `outfit_version`; [Places and outfits](#in-a-shot)).
 - `allow_text` (optional): `true` lets this shot's stills contain words (a sign, a title card), and
   `false` forbids them even when the kit allows text.
 - `prompt_kit.json` `text_policy` (optional): `"no_text"` or `"allow_text"`. Draft-from-idea kits are
@@ -112,7 +119,8 @@ panel's preview. For each shot with a cast:
    `MODEL_MAX_REFS_JSON` if set), minus 1 reserved slot for the start still or anchor that
    `hfvg/still_refs.py` adds, minus the shot's own refs. When the cast refs do not fit, the last slot
    becomes **one grid sheet** of everything left: nothing is dropped silently, and the plan notes say
-   what was merged.
+   what was merged. A shot's place, worn outfits and props share this room, after the characters'
+   identity refs ([Reference priority](#reference-priority)).
 4. **Keys.** `cast:img:<sha256>.<ext>` and `cast:comp:<sha256>` resolve from the key alone, so they
    need no `refs.json` entry and the G2 re-check finds them.
 5. **Prompt facts.** `shot_meta.cast` holds each character's id, version and locked description
@@ -307,6 +315,113 @@ for a step is refused with the reason.
   In dry-run (`DRY_RUN=true`), every step makes free, deterministic placeholder pictures labelled
   "stand-in". A placeholder sheet can be locked only in dry-run, and live runs never use placeholders.
 
+## Places and outfits
+
+The cast library keeps **places** (locations and sets) and **outfits** (wardrobe) with the machinery
+of a character: a description, optional reference photos, a sheet made in the same steps through the
+same checkout and balance gate, pick, lock, versions, and the admin-only revise, reopen and relock of a
+locked one. One model holds the three kinds: a place or an outfit is a `cast_characters` row with a
+`cast_reference_kinds` row (`kind` `place` or `outfit`, and an outfit's `wearer_id`). A row without
+one is a character, so characters are unchanged: their lock snapshots, sheet prompts and plans are
+byte for byte what they were.
+
+| | Place | Outfit |
+|---|---|---|
+| What it is | where a shot happens | what a character wears in a shot |
+| Sheet views (neutral default) | wide (the main view), medium, detail, another time of day | front (the main view), back, detail |
+| In `shots.json` | `"place": "harbour"` | a cast entry `{"character": "mara", "outfit": "winter-coat"}` |
+| Its words in a still prompt | `Harbour (the setting): <description>; <version details>.` | `Winter coat (outfit): <description>; <version details>, worn by Mara.` |
+
+- **Ids.** A place's or outfit's `slug` is unique in its library across characters, places and outfits.
+  A place id is also unique across the props library's places, since `shots.json` `place` names
+  either. Adding a place to either library refuses a clash (**409**), and so does putting an episode
+  in a Universe whose library would then hold the same place id twice.
+- **Wearer.** An outfit linked to a character (`wearer_id`) is worn only by them; an unlinked one by
+  anyone in the cast. Removing the character unlinks its outfits.
+- **Limits.** At most 40 places and 40 outfits per library (`MAX_REFERENCES_PER_KIND`), apart from the
+  characters' own limit. Uploads have the picture upload's checks, rights answers and limits.
+- **Versions.** Version 1, and versions made from a locked one with their own details (for example
+  "at night"), whose options start from the locked main view, like a character's new outfit.
+- **The Universe lock rule** (an episode of a Universe starts only when every character has a locked
+  look, `hfvg/world_store.py`) counts characters only. A place or outfit plans with its photos until
+  it is locked, like a prop.
+
+### Routes
+
+| Route | What |
+|---|---|
+| `GET /api/episodes/{id}/references/{kind}` | the places or the outfits (`kind`: `place` or `outfit`) |
+| `POST /api/episodes/{id}/references/{kind}` | add one without a photo: `name`, `description`, `details`, `slug`, and an outfit's `wearer_id` |
+| `POST /api/episodes/{id}/references/{kind}/with-picture` | add one from a photo in one step (the picture upload's checks and rights answers; nothing is kept when the photo is refused) |
+| `POST /api/episodes/{id}/references/{kind}/{character_id}` | change `name`, `description` and an outfit's `wearer_id` (`null` unlinks) |
+
+Everything else is the character routes with the entry's id, under the same rules: photos
+(`/cast/{id}/versions/{v}/images`), versions, the sheet steps (`sheet/estimate`, `sheet/generate`,
+`sheet/pick`, `sheet/reject`), `approve`, `revise-lock`, `reopen-sheets`, `relock-sheets`,
+`cancel-reopen-sheets` and `delete`. `GET /api/episodes/{id}/cast` lists `places` and `outfits` beside
+`characters`, `limits.max_references_per_kind`, and the show's views in `sheet.reference_sheets`
+(`{kind: {lead, views: [{id, role, label, main}]}}`). Who may see and change them is the cast's rule
+([Who may do what](#who-may-do-what)).
+
+### Sheets
+
+The show profile names each kind's views (`sheet.place`, `sheet.outfit`; [SHOW-PROFILE.md](SHOW-PROFILE.md)),
+and without show data the neutral defaults above apply. The first view is the main view: its options
+are made from the main photo or from the description (the `sheet.place.lead` or `sheet.outfit.lead`
+sentence first), and one is picked. The other views are then made from the picked main view in one
+step (the stage a character's turnaround uses). The roles are `master_option`, `master` (the main
+view) and `view_<id>` for the other views. Sheet prompts carry no character framing (no body, pose or
+head sheet), and an outfit is shown on its own, without a wearer.
+
+The lock (`lock_hash`) is made over the entry's snapshot, which includes its `kind` and its view roles,
+and over every sheet picture, so a changed view breaks it like a changed turnaround. Revise, reopen and
+relock work as for a character ([Revising a locked look](#revising-a-locked-look-admins),
+[Replacing the sheet pictures](#replacing-the-sheet-pictures-of-a-locked-look-admins)); a relock needs
+every view the show lists.
+
+### In a shot
+
+- **Place.** `place` names a cast place or a props-library place (PROPS.md). A cast place sends its
+  locked sheet, main view first; before the lock, its photos (main first), like a prop.
+  `place_version` (optional) picks one of its versions; without it the place's default version is
+  used. A props-library place cannot take `place_version`.
+- **Outfit.** A cast entry names an outfit, and optionally `outfit_version`. The outfit must exist and,
+  when it is linked to a character, the entry must be that character. Its sheet goes with the shot,
+  its words say who wears it, and the character's identity refs stay ahead of it.
+- `shot_meta.props` lists the place, then the worn outfits (each with its `wearer`), then the props,
+  each with `{slug, kind, name, clause}`. The still prompt's "Also in this shot" block carries their
+  words and lint rule 13 requires them (PROPS.md, Prompts). The identity judge compares the clothes
+  of a character who wears an outfit against that outfit ([QC-JUDGES.md](QC-JUDGES.md)).
+- The shot plan editor picks the place and each character's outfit, and the Cast panel's "Who is in
+  each shot" keeps and changes a character's outfit.
+
+### Reference priority
+
+The still model takes at most `max_refs` reference images (`model_caps.json`, lowered by
+`MODEL_MAX_REFS_JSON`), minus the reserved anchor slot and the shot's own refs. A shot's pictures take
+the room in this order:
+
+1. the lineup (two or more characters in frame);
+2. each character's first identity picture;
+3. each worn outfit's first picture (its locked main view, else its main photo);
+4. the place's first picture;
+5. each prop's first photo;
+6. then the further pictures, round by round: every character's second picture, then every
+   character's third, and so on; then the outfits', the place's and the props' second pictures (in that
+   order), then their third, and so on.
+
+What does not fit goes into one grid sheet in the last slot, at most 9 pictures (`GRID_MAX_TILES`).
+The plan notes say how many were merged and how many did not fit the grid. No place or outfit picture
+ever takes the room of a character's first identity picture.
+
+### Runs
+
+Places and outfits add no workflow code and no workflow patch: they are planned in the activities a
+character is planned in, so recorded histories replay unchanged (`tests/test_reference_sheets_replay.py`).
+At G2, a resync takes a place's or outfit's replaced sheet pictures like a character's (patch
+`g2-resync-cast-sheet-refs-v1`). A revision of a place's or outfit's words changes the shot's planned
+clauses (`shot_meta.props`), so a resync refuses it at G2: that needs a new G1 plan (Start again).
+
 ## Replay safety and runs
 
 - `EpisodeWorkflowV2` code is unchanged. Cast planning happens inside activities (parse, G1 plan,
@@ -372,6 +487,12 @@ Existing settings that apply: `DATA_DIR`, `DATABASE_PATH`, `DRY_RUN`, `MODEL_PAT
 - **Migration** `2026-11-cast-sheet-reopen-v1` adds one table, `cast_sheet_reopens` (an admin's open
   replacement of a locked look's sheet pictures and the pictures it archived), the same way. A version
   without a row is not reopened.
+- **Migration** `2026-12-reference-sheets-v1` adds one table, `cast_reference_kinds` (the kind of a
+  place or an outfit and an outfit's wearer), the same way. A library entry without a row is a
+  character, so every existing entry stays a character and plans as before.
+- **Places and outfits** need the `api`, `worker` and `web` images of the same build: the worker's
+  parse activity plans them, the API serves their routes and the web app their tabs. They add no
+  workflow patch.
 - **Worker and API together** for the sheet replacement: the API's resync and the worker's
   `resync_shot_plans` (patch `g2-resync-cast-sheet-refs-v1`) belong together. Replay the live
   histories against the new worker before the deploy. After a resync took new sheet pictures, do not
