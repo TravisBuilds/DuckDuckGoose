@@ -881,7 +881,8 @@ def bible_inputs(series_id: str) -> dict:
                                                "status = 'active' AND caption != '' ORDER BY created_at",
                                                (series_id,))]
         characters = [r[0] for r in conn.execute("SELECT name FROM cast_characters WHERE library_kind = 'series' "
-                                                 "AND library_id = ? ORDER BY created_at", (series_id,))]
+                                                 f"AND library_id = ? AND {cast_store.CHARACTERS_ONLY_SQL} "
+                                                 "ORDER BY created_at", (series_id,))]
         items = conn.execute("SELECT kind, name FROM prop_items WHERE library_kind = 'series' AND library_id = ? "
                              "ORDER BY created_at", (series_id,)).fetchall()
     if approved is None:
@@ -1028,7 +1029,8 @@ def apply_bible(series_id: str, bible: dict, *, board_id: str, actor: str | None
             if profile["bible_board_id"] == board_id:
                 raise CastConflict("The bible of this mood board is made already")
             have = {r[0].lower() for r in conn.execute(
-                "SELECT name FROM cast_characters WHERE library_kind = 'series' AND library_id = ?", (series_id,))}
+                "SELECT name FROM cast_characters WHERE library_kind = 'series' AND library_id = ? AND "
+                f"{cast_store.CHARACTERS_ONLY_SQL}", (series_id,))}
             count = len(have)
             for entry in bible["characters"]:
                 if entry["name"].lower() in have or count >= cast_store.MAX_CHARACTERS_PER_LIBRARY:
@@ -1276,7 +1278,7 @@ def summaries(series_ids: list[str]) -> dict[str, dict]:
                   "(SELECT MIN(v.version) FROM cast_versions v WHERE v.character_id = c.character_id AND v.locked = 1) "
                   "AS locked_version, (SELECT COUNT(*) FROM cast_versions v WHERE v.character_id = c.character_id AND "
                   "v.locked = 1) AS locked_versions FROM cast_characters c WHERE c.library_kind = 'series' AND "
-                  "c.library_id IN ({})", series_ids)
+                  f"{cast_store.CHARACTERS_ONLY_SQL} AND c.library_id IN ({{}})", series_ids)
         items = _rows_in(conn, "SELECT library_id, prop_id, kind, created_at, slug FROM prop_items "
                                "WHERE library_kind = 'series' AND library_id IN ({})", series_ids)
         latest = _first_by_key(_rows_in(conn, "SELECT series_id, status FROM universe_boards WHERE series_id IN ({}) "

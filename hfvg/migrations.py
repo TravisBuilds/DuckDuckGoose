@@ -541,6 +541,24 @@ CAST_SHEET_REOPEN_SQL = (
     """,
 )
 
+REFERENCE_SHEETS_MIGRATION = "2026-12-reference-sheets-v1"
+
+# A cast library entry with a row here is a reference asset of that kind (a place or an outfit) with
+# the same versions, pictures, sheet jobs and locks as a character; an entry without one is a character.
+# wearer_id: the character an outfit is linked to (only that character may wear it in a shot).
+REFERENCE_SHEETS_SQL = (
+    """
+    CREATE TABLE IF NOT EXISTS cast_reference_kinds (
+        character_id TEXT PRIMARY KEY REFERENCES cast_characters(character_id),
+        kind TEXT NOT NULL CHECK (kind IN ('place', 'outfit')),
+        wearer_id TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_cast_reference_kinds_kind ON cast_reference_kinds(kind)",
+)
+
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -701,6 +719,12 @@ def apply_cast_sheet_reopen_sync(conn: sqlite3.Connection) -> bool:
     return _apply_sync(conn, CAST_SHEET_REOPEN_MIGRATION, CAST_SHEET_REOPEN_SQL)
 
 
+def apply_reference_sheets_sync(conn: sqlite3.Connection) -> bool:
+    """The reference sheets migration (places and outfits) on an open sqlite3 connection, after the cast
+    library's, whose entries it references, as apply_cast_library_sync."""
+    return _apply_sync(conn, REFERENCE_SHEETS_MIGRATION, REFERENCE_SHEETS_SQL)
+
+
 async def migrate_cast_library(db_path: str) -> bool:
     """The cast library tables (CAST_LIBRARY_MIGRATION); True when it ran now, False when applied."""
     return await _apply(db_path, CAST_LIBRARY_MIGRATION, CAST_LIBRARY_SQL)
@@ -746,6 +770,11 @@ async def migrate_cast_sheet_reopen(db_path: str) -> bool:
     return await _apply(db_path, CAST_SHEET_REOPEN_MIGRATION, CAST_SHEET_REOPEN_SQL)
 
 
+async def migrate_reference_sheets(db_path: str) -> bool:
+    """The reference kinds table of places and outfits (REFERENCE_SHEETS_MIGRATION); True when it ran now."""
+    return await _apply(db_path, REFERENCE_SHEETS_MIGRATION, REFERENCE_SHEETS_SQL)
+
+
 async def run_all_migrations(db_path: str):
     """Run all pending migrations."""
     await migrate_add_user_tracking(db_path)
@@ -758,3 +787,4 @@ async def run_all_migrations(db_path: str):
     await migrate_kept_starts(db_path)
     await migrate_cast_sheet_pose(db_path)
     await migrate_cast_sheet_reopen(db_path)
+    await migrate_reference_sheets(db_path)
