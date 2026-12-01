@@ -10,5 +10,13 @@
   "props": [
     {"slug": "desk-bell", "name": "Desk bell", "kind": "prop",
      "description": "a small brass desk bell on a round black base"}
+  ],
+  "places": [
+    {"slug": "debate-stage", "name": "Debate stage",
+     "description": "an invented television debate stage with two lecterns, a curved news desk and a blue backdrop of city lights"}
+  ],
+  "outfits": [
+    {"slug": "election-night-suit", "name": "Election night suit", "wearer": "moderator",
+     "description": "a burgundy trouser suit with a white silk scarf and a gold lapel pin"}
   ]
 }

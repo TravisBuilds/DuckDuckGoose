@@ -63,10 +63,19 @@ character uses those pictures.
    with it.
 
 **Admins only:** the words of a locked look (its description and outfit) can still be changed, also
-during a run, with **Change the locked words** under the look. Give the reason. The pictures stay.
-In a video already at the scene pictures step, re-sync its plans next: new pictures then use the new
-words, and each picture already made with the old words is marked **Made before the look changed**
-until you approve it or make it again.
+during a run, with **Change the locked words** under the look. Give the reason. This changes only the
+words, not the sheet pictures. In a video already at the scene pictures step, re-sync its plans next:
+new pictures then use the new words, and each picture already made with the old words is marked
+**Made before the look changed** until you approve it or make it again.
+
+**Admins only: replace the sheet pictures of a locked look.** When the pictures must change too, use
+**Replace the sheet pictures** under the look and give the reason. The words stay locked. The old
+pictures are archived, never deleted, and every shot keeps using them until the new sheet is locked.
+Make the new sheet with the usual steps (check the price, make the options, pick, make the
+turnaround), then press **Lock the new sheet** with a reason. Changed your mind before anything new
+was made? **Put the archived pictures back**. In a video already at the scene pictures step, re-sync
+its plans after the new sheet is locked: its next scene pictures then use the new sheet. Pictures
+already made stay as they are.
 
 Paid sheets need the video in live mode (**Enable Live Mode** on the video's page). Before each
 picture, the studio checks the price, your balance and this video's budget again. If one of them
@@ -87,6 +96,8 @@ shot**.
 - When a character has more than one outfit, choose it under **[Name] wears**. **Their usual look**
   is the first look you locked. Locking a new outfit doesn't change shots that already use the usual
   look.
+- When the cast has outfits of its own (the **Outfits** tab, below), choose one under **[Name]'s
+  outfit** for a shot where they wear it. **The clothes of their look** keeps what their sheet wears.
 - Pictures have no words in them by default: no captions, speech bubbles or lettering. For a shot
   that needs words (a sign or a title card), tick **Words may appear in this picture**.
 - While the video is being made, who is in each shot can't change. A sheet locked after the video
@@ -99,9 +110,30 @@ Press **Start a series with this cast**. In your next video, pick the series und
 locked looks come along. Changes to a series cast show up in every video of the series. **Stop using
 the series cast** gives this video its own empty cast again. The series keeps everyone.
 
+## 6b. Places and outfits with their own sheet
+
+The cast has three tabs: **Characters**, **Places** and **Outfits**. A place (a location or a set) or
+an outfit (a costume) added there gets a sheet like a character's, so it looks the same in every shot.
+
+1. Open **Places** or **Outfits** and fill in **Add a place** or **Add an outfit**: a name, what it looks
+   like, and a photo if you have one (with the same **Whose picture is this?** questions). An outfit
+   can be for **Anyone in the cast** or **Only** one character.
+2. Make its sheet the same way as a character's: check the price, make a few versions of its main view
+   (the wide view of a place, the front of an outfit), pick one, then make the other views (for
+   example medium, detail and another time of day for a place; back and detail for an outfit). Your
+   show can list other views.
+3. **Approve and lock this place** (or outfit). A locked one can't change; **New version of this
+   place** makes another version from it (for example *at night*).
+4. Pick it in the **Shot plan** (below): the place under **Place**, and an outfit under **[Name] wears**
+   once that character is picked.
+
+Before it's locked, a place or outfit is sent with its photos, like a prop. Admins can change the words
+of a locked one or replace its sheet pictures, as for a character.
+
 ## 7. Props and places
 
-Open **Props & places** on your video's page, just below the cast.
+Open **Props & places** on your video's page, just below the cast. A place here has photos only; for
+a place with its own sheet and versions, use the cast's **Places** tab instead.
 
 1. Under **What is it?**, choose **A prop** (a thing in the shot, like a red umbrella) or **A place**
    (where the shot happens, like a harbour cabin).
@@ -129,7 +161,8 @@ Under **Shot plan**, you can change each shot before the video starts, and again
 **Approve the shot plan**:
 
 - **Pick what is in each shot.** Tap the shot's **Place** (one), its **Props** (up to 4) and its
-  **Cast**. Tap again to remove a pick.
+  **Cast**. Tap again to remove a pick. The places of the cast's **Places** tab are in the same row.
+  For each picked character, **[Name] wears** picks an outfit from the cast's **Outfits** tab.
 - **Fix a prompt.** **Edit the prompt** changes what the scene picture shows, and the end picture and
   motion prompts when the shot has them.
 - **Save.** Changed shots say **Not saved yet**. Add a reason under **Why the change (optional)** if

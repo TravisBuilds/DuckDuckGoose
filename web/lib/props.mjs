@@ -97,6 +97,21 @@ export function toggleCastEntry(entries, slug, max) {
   return [...entries, slug];
 }
 
+/** The outfit a cast entry names for the shot ('' when none). */
+export function entryOutfit(entry) {
+  return typeof entry === 'string' ? '' : entry?.outfit ?? '';
+}
+
+/** The outfit a picked character wears in the shot ('': none); the entry keeps its character version. */
+export function setEntryOutfit(entries, slug, outfit) {
+  return entries.map(e => {
+    if (castSlug(e) !== slug) return e;
+    const version = typeof e === 'string' ? null : e?.version ?? null;
+    if (!outfit) return version ? { character: slug, version } : slug;
+    return { character: slug, ...(version ? { version } : {}), outfit };
+  });
+}
+
 function sameText(a, b) {
   return String(a ?? '').trim() === String(b ?? '').trim();
 }
@@ -162,12 +177,19 @@ export function historyText(entry) {
   return `${who} ${verb} ${what}`;
 }
 
-/** A history value in words: the prompt itself, or the picked names ("Harbour cabin, Red umbrella"). */
+/**
+ * A history value in words: the prompt itself, or the picked names ("Harbour cabin, Red umbrella"); a
+ * character who wears an outfit in the shot with it ("Mara in Winter coat").
+ */
 export function historyValue(field, value, names = {}) {
   if (isEmpty(value)) return 'nothing';
   if (TEXT_FIELDS.includes(field)) return String(value);
   const list = Array.isArray(value) ? value : [value];
-  return list.map(v => names[castSlug(v)] ?? castSlug(v)).join(', ');
+  return list.map(v => {
+    const name = names[castSlug(v)] ?? castSlug(v);
+    const outfit = entryOutfit(v);
+    return outfit ? `${name} in ${names[outfit] ?? outfit}` : name;
+  }).join(', ');
 }
 
 /** What the editor says about when the plan can change (the API's phase: open, g1 or locked). */

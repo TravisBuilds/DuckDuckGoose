@@ -16,6 +16,12 @@ Each picture is framed for the character's body type (the built-in SHEET_BODIES 
 the sheet pose the character has of its own. A sheet drawn from the description opens with the show's
 sheet lead (``sheet.lead``).
 
+A place or an outfit of the cast library (hfvg.cast_store reference assets) has the same steps: its
+options are its main view (the first view of the show's ``sheet.place`` / ``sheet.outfit``, neutral
+defaults in hfvg.show_profile), the picked option is its master, and its further views (``view_<id>``)
+take the turnaround's place. Their prompts carry no character framing: a place sheet shows no people,
+an outfit sheet shows the outfit on its own.
+
 Before the lock any stage may be rejected and generated again; each try is a new attempt (new job
 ids), so a paid job id is never reused. Only the server's still model (MODEL_PATH_STILL, the model
 the REST provider routes) is used, and only when the model caps registry says it is routed.
@@ -206,6 +212,47 @@ def _active(version: dict, role: str) -> list[dict]:
     return [i for i in version.get("images") or [] if i.get("role") == role and i.get("status") == "active"]
 
 
+REFERENCE_NAMES = {"place": ("Location", "place"), "outfit": ("Wardrobe", "outfit")}
+REFERENCE_BACKDROP = {
+    "place": "No people and no characters in view.",
+    "outfit": "Plain light grey seamless background, even soft studio lighting, no people, nothing else in view.",
+}
+REFERENCE_KEEP = {
+    "place": "same layout, architecture, materials, colors and fixed details",
+    "outfit": "same cut, materials, colors, fastenings and details",
+}
+
+
+def reference_master_prompt(kind: str, clause: str, mode: str, style: str, view_text: str, lead: str,
+                            details: str = "") -> str:
+    """A main view option of a place or an outfit: drawn from its description (``lead``, the show's sheet
+    lead), from its reference photo, or from the locked main view of the version it is derived from."""
+    title, noun = REFERENCE_NAMES[kind]
+    if mode == "upload":
+        lead = (f"{title} design reference. The reference image shows this {noun}: keep it exactly "
+                f"({REFERENCE_KEEP[kind]}).")
+    elif mode != "text":
+        lead = (f"{title} design reference. The reference image is this {noun}'s approved main view: keep the "
+                f"{REFERENCE_KEEP[kind]}" + (f", and change only: {details.rstrip('.')}." if details else "."))
+    return _join(lead, clause, view_text, REFERENCE_BACKDROP[kind], _style_sentence(style), NO_TEXT_CLAUSE)
+
+
+def reference_view_prompt(kind: str, clause: str, style: str, view_text: str) -> str:
+    """A further view of a place or an outfit, from its picked main view."""
+    title, noun = REFERENCE_NAMES[kind]
+    lead = (f"{title} sheet reference. The reference image is this {noun}'s approved main view: keep it exactly "
+            f"the same ({REFERENCE_KEEP[kind]}).")
+    return _join(lead, clause, view_text, REFERENCE_BACKDROP[kind], _style_sentence(style), NO_TEXT_CLAUSE)
+
+
+def reference_views(kind: str, profile: Any) -> list[dict]:
+    """The sheet views of a place or an outfit for the show profile: [{"id", "role", "label", "text",
+    "aspects", "main"}], the main view first (its pictures are options, then the master)."""
+    sheet = profile.reference_sheet(kind)
+    return [{"id": v.id, "role": cast_store.MASTER_ROLE if i == 0 else cast_store.view_role(v.id), "label": v.label,
+             "text": v.text, "aspects": v.aspects, "main": i == 0} for i, v in enumerate(sheet.views)]
+
+
 def options_mode(version: dict, source: str) -> tuple[str, list[dict]]:
     """("outfit" | "upload" | "text", [reference image rows]) of an options request."""
     if version.get("derived_from_version"):
@@ -226,7 +273,7 @@ def _derived_master(character: dict, version: dict) -> dict:
     src = next((v for v in character["versions"] if v["version"] == version["derived_from_version"]), None)
     if not src or not src.get("locked"):
         raise SheetPlanError("The version this outfit is derived from is not locked")
-    masters = _active(src, cast_store.MASTER_ROLE)
+    masters = [i for i in cast_store.locked_sheet(src) if i["role"] == cast_store.MASTER_ROLE]
     if not masters:
         raise SheetPlanError("The locked version this outfit is derived from has no master image")
     return masters[0]
@@ -242,14 +289,16 @@ def plan_jobs(character: dict, version_no: int, stage: str, *, episode_id: str, 
     """The jobs of one sheet request: ``{"stage", "mode", "model_path", "jobs": [...]}``. Each job:
     job_id, character_id, version, stage, view (the image role it makes), attempt, prompt, refs
     (local files), ref_shas, aspect_ratio, resolution, quality, model_path, episode_id, body_type, and
-    for a show's body preset the dry-run picture size (``placeholder``). ``profile``: the show profile
-    whose sheet lead and body presets apply (None: the episode's, hfvg.show_profile)."""
+    for a show's body preset the dry-run picture size (``placeholder``); a place's or outfit's job has
+    ``asset_kind`` and ``placeholder`` (its sheet's picture size) instead of body_type. ``profile``: the
+    show profile whose sheet lead, body presets and sheet views apply (None: the episode's,
+    hfvg.show_profile)."""
     if stage not in STAGES:
         raise SheetPlanError(f"stage must be one of {list(STAGES)}")
     version = next((v for v in character["versions"] if v["version"] == version_no), None)
     if version is None:
         raise cast_store.CastNotFound(f"Version {version_no} of {character['name']} not found")
-    if version.get("locked"):
+    if version.get("locked") and not version.get("sheet_reopen"):
         raise cast_store.CastConflict(f"Version {version_no} is locked; create a new version for a new outfit")
     if profile is None:
         try:
@@ -259,6 +308,13 @@ def plan_jobs(character: dict, version_no: int, stage: str, *, episode_id: str, 
     model_path = sheet_model_path()
     clause = version["clause"]
     style = episode_style(episode_id)
+    kind = character.get("kind") or cast_store.CHARACTER_KIND
+    if kind != cast_store.CHARACTER_KIND:
+        mode, ref_rows, specs, aspects, extra = _reference_specs(character, version, stage, kind, clause, style,
+                                                                 count=count, source=source, views=views,
+                                                                 profile=profile)
+        return _plan(character, version_no, stage, mode, ref_rows, specs, aspects, extra, model_path=model_path,
+                     episode_id=episode_id, live=live)
     body = sheet_body(character, profile)
     preset = profile.body_preset(body["type"])
     if stage == "options":
@@ -284,6 +340,46 @@ def plan_jobs(character: dict, version_no: int, stage: str, *, episode_id: str, 
             raise SheetPlanError(f"views must be distinct values of {list(TURNAROUND_VIEWS)}")
         specs = [(v, view_prompt(v, clause, style, frame=body["frame"], head=body["head"])) for v in wanted]
         aspects = [HEAD_ASPECTS if v == "head_sheet" else body["aspects"] for v in wanted]
+    extra = {"body_type": body["type"], **({"placeholder": list(preset.placeholder)} if preset is not None else {})}
+    return _plan(character, version_no, stage, mode, ref_rows, specs, aspects, extra, model_path=model_path,
+                 episode_id=episode_id, live=live)
+
+
+def _reference_specs(character: dict, version: dict, stage: str, kind: str, clause: str, style: str, *,
+                     count: int | None, source: str, views: list[str] | None, profile: Any):
+    """(mode, ref rows, [(role, prompt)], [aspects], job extras) of a place or outfit sheet request."""
+    sheet = reference_views(kind, profile)
+    main, further = sheet[0], sheet[1:]
+    lead = profile.reference_sheet(kind).lead
+    if stage == "options":
+        mode, ref_rows = options_mode(version, source)
+        if mode == "outfit":
+            ref_rows = [_derived_master(character, version)]
+        lo, hi = TEXT_OPTIONS if mode == "text" else REF_OPTIONS
+        n = count if count is not None else (DEFAULT_TEXT_OPTIONS if mode == "text" else DEFAULT_REF_OPTIONS)
+        if isinstance(n, bool) or not isinstance(n, int) or not lo <= n <= hi:
+            raise SheetPlanError(f"Ask for {lo} to {hi} options of the {main['label'].lower()}")
+        prompt = reference_master_prompt(kind, clause, mode, style, main["text"], lead, version.get("outfit") or "")
+        specs = [(cast_store.OPTION_ROLE, prompt)] * n
+        aspects = [main["aspects"]] * n
+    else:
+        masters = _active(version, cast_store.MASTER_ROLE)
+        if not masters:
+            raise SheetPlanError(f"Pick the {main['label'].lower()} first; the other views are built from it")
+        mode, ref_rows = "master", masters[:1]
+        roles = [v["role"] for v in further]
+        wanted = list(views or roles)
+        if any(v not in roles for v in wanted) or not wanted or len(set(wanted)) != len(wanted):
+            raise SheetPlanError(f"views must be distinct values of {roles}")
+        by_role = {v["role"]: v for v in further}
+        specs = [(r, reference_view_prompt(kind, clause, style, by_role[r]["text"])) for r in wanted]
+        aspects = [by_role[r]["aspects"] for r in wanted]
+    extra = {"asset_kind": kind, "placeholder": list(profile.reference_sheet(kind).placeholder)}
+    return mode, ref_rows, specs, aspects, extra
+
+
+def _plan(character: dict, version_no: int, stage: str, mode: str, ref_rows: list[dict], specs: list,
+          aspects: list, extra: dict, *, model_path: str, episode_id: str, live: bool) -> dict[str, Any]:
     if live and any(r.get("placeholder") for r in ref_rows):
         raise SheetPlanError("The reference for this step is a dry-run placeholder; generate it live first")
     caps = check_sheet_model(model_path, len(ref_rows))
@@ -293,7 +389,8 @@ def plan_jobs(character: dict, version_no: int, stage: str, *, episode_id: str, 
     for (view, prompt), prefs in zip(specs, aspects):
         problems = prompt_problems(prompt)
         if problems:
-            raise SheetPlanError("The character text uses words the studio cannot generate: " + ", ".join(problems))
+            what = "character" if "asset_kind" not in extra else extra["asset_kind"]
+            raise SheetPlanError(f"The {what} text uses words the studio cannot generate: " + ", ".join(problems))
         aspect_ratio = pick_aspect(caps, prefs)
         check_params(caps, aspect_ratio)
         if view not in attempts:
@@ -306,8 +403,7 @@ def plan_jobs(character: dict, version_no: int, stage: str, *, episode_id: str, 
             "character_id": character["character_id"], "version": version_no, "stage": stage, "view": view,
             "attempt": attempt, "prompt": prompt, "refs": refs, "ref_shas": [r["sha256"] for r in ref_rows],
             "aspect_ratio": aspect_ratio, "resolution": SHEET_RESOLUTION, "quality": SHEET_QUALITY,
-            "model_path": model_path, "episode_id": episode_id, "body_type": body["type"],
-            **({"placeholder": list(preset.placeholder)} if preset is not None else {}),
+            "model_path": model_path, "episode_id": episode_id, **extra,
         })
     return {"stage": stage, "mode": mode, "model_path": model_path, "jobs": jobs}
 
@@ -318,6 +414,8 @@ def placeholder_image(job: dict) -> bytes:
     carries the preset's picture size (``placeholder``)."""
     from PIL import Image, ImageDraw
     digest = hashlib.sha256(job["job_id"].encode()).digest()
+    if job.get("asset_kind") in cast_store.REFERENCE_KINDS:
+        return _reference_placeholder(job, digest)
     kind = job.get("body_type") if job.get("body_type") in SHEET_BODIES else cast_store.DEFAULT_BODY_TYPE
     size = SHEET_BODIES[kind]["placeholder"]
     if isinstance(job.get("placeholder"), list) and len(job["placeholder"]) == 2:
@@ -345,6 +443,30 @@ def placeholder_image(job: dict) -> bytes:
         draw.rectangle((w * 5 // 16, h // 10 + w // 4, w * 11 // 16, h * 7 // 10), fill=fg)
         draw.rectangle((w * 3 // 8, h * 7 // 10, w * 15 // 32, h * 19 // 20), fill=fg)
         draw.rectangle((w * 17 // 32, h * 7 // 10, w * 5 // 8, h * 19 // 20), fill=fg)
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def _reference_placeholder(job: dict, digest: bytes) -> bytes:
+    """A dry-run stand-in for a place picture (a horizon and blocks) or an outfit picture (a plain
+    garment shape), no text."""
+    from PIL import Image, ImageDraw
+    size = tuple(job["placeholder"]) if isinstance(job.get("placeholder"), list) and len(job["placeholder"]) == 2 \
+        else (1152, 768)
+    bg = (200 + digest[0] % 40, 200 + digest[1] % 40, 200 + digest[2] % 40)
+    fg = (60 + digest[3] % 120, 60 + digest[4] % 120, 60 + digest[5] % 120)
+    img = Image.new("RGB", size, bg)
+    draw = ImageDraw.Draw(img)
+    w, h = size
+    if job["asset_kind"] == "place":
+        draw.rectangle((0, h * 3 // 5, w, h), fill=fg)
+        for i in range(3):
+            x = w * (1 + 3 * i) // 10
+            draw.rectangle((x, h * (2 + i % 2) // 7, x + w // 6, h * 3 // 5), fill=(fg[2], fg[0], fg[1]))
+    else:
+        draw.polygon([(w * 3 // 8, h // 8), (w * 5 // 8, h // 8), (w * 13 // 16, h * 7 // 8),
+                      (w * 3 // 16, h * 7 // 8)], fill=fg)
     buf = io.BytesIO()
     img.save(buf, "PNG")
     return buf.getvalue()

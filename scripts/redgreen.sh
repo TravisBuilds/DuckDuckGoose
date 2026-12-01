@@ -5409,6 +5409,176 @@ test_mutation 794 "reviewer headcount: an unreadable show profile records nothin
     "tests/test_g2_headcount.py::test_api_checks_a_count_against_the_figures_the_episodes_show_adds" \
     sed -i 's/^        raise HTTPException(status_code=409, detail=unreadable)$/        return ()  # MUTATED/'
 
+# 795: the sheet planner plans a new sheet for a locked look whose sheet pictures an admin reopened
+test_mutation 795 "reopened sheet: the planner does not refuse the reopened locked look" \
+    "hfvg/cast_sheets.py" \
+    "tests/test_cast_sheet_reopen.py::test_a_reopen_opens_the_sheet_steps_and_nothing_else" \
+    sed -i 's/^    if version\.get("locked") and not version\.get("sheet_reopen"):$/    if version.get("locked"):  # MUTATED/'
+
+# 796: storing a new sheet picture on a reopened locked look is a sheet step that opens
+test_mutation 796 "reopened sheet: the store takes new sheet pictures on the locked look" \
+    "hfvg/cast_store.py" \
+    "tests/test_cast_sheet_reopen.py::test_a_reopen_opens_the_sheet_steps_and_nothing_else" \
+    sed -i 's/^        if sheet and _reopen(conn, character_id, version)\["sheet_reopen"\]:$/        if False:  # MUTATED/'
+
+# 797: the worker admits a sheet job of a reopened locked look (still refused when not reopened)
+test_mutation 797 "reopened sheet: the worker admits the reopened look's sheet job" \
+    "hfvg/activities/cast_sheet.py" \
+    "tests/test_cast_sheet_reopen.py::test_a_reopen_opens_the_sheet_steps_and_nothing_else" \
+    sed -i 's/^    if version\["locked"\] and not version\["sheet_reopen"\]:$/    if version["locked"]:  # MUTATED/'
+
+# 798: reopening, relocking or restoring a locked look's sheet pictures checks the caller is an admin
+test_mutation 798 "reopened sheet: a caller who is not an admin cannot reopen or relock" \
+    "api/cast_routes.py" \
+    "tests/test_cast_sheet_reopen_api.py::test_behind_the_app_wide_guard_the_routes_refuse_a_caller_that_is_not_an_admin" \
+    sed -i '/^async def _sheet_admin(/,/^    return episode_id, actor$/ s/^    if not is_admin:$/    if False:  # MUTATED/'
+
+# 799: new sheet pictures at G2 do not let a shot change its cast version (or anything in shot_meta)
+test_mutation 799 "sheet refs resync: a cast version-number change stays structural" \
+    "hfvg/plan_resync.py" \
+    "tests/test_cast_sheet_refs_resync.py::test_a_version_number_change_is_still_refused" \
+    sed -i 's/^            if f == "ref_keys" and refs_moved:$/            if f in ("ref_keys", "shot_meta") and refs_moved:  # MUTATED/'
+
+# 800: taking new sheet pictures at G2 is behind its patch: a resync recorded before replays refused
+test_mutation 800 "sheet refs resync: behind g2-resync-cast-sheet-refs-v1 (old histories replay refused)" \
+    "hfvg/workflows/episode_v2.py" \
+    "tests/test_cast_sheet_refs_resync_replay.py::test_on_replay_the_refused_resync_is_refused_again" \
+    sed -i -e 's/^\(            if not swapped\["problems"\] and swapped\["sheet_ref_revisions"\] and \)workflow\.patched($/\1(True or workflow.patched(  # MUTATED/' \
+        -e 's/^\(                    f"{SHEET_REF_RESYNC_PATCH}:{workflow\.current_update_info()\.id}"\)):$/\1)):/'
+
+# 801: the run state leaves the cast's names out of the still flags for who may not see the cast
+test_mutation 801 "episode state: still flags without the cast's names for who may not see the cast" \
+    "api/main.py" \
+    "tests/test_member_studio_reads.py::test_the_run_state_carries_the_still_flags_and_names_the_cast_only_to_who_may_see_it" \
+    sed -i '/^def _still_flags_without_cast(/,/^    return out$/ s/^            row\["old_lock"\] = {\*\*row\["old_lock"\], "characters": None}$/            pass  # MUTATED/'
+
+# 802: an archived sheet picture's file is never removed, also when its character is deleted
+test_mutation 802 "reopened sheet: archived sheet files are kept" \
+    "hfvg/cast_store.py" \
+    "tests/test_cast_sheet_reopen.py::test_a_forced_delete_keeps_the_archived_files" \
+    sed -i 's/^            if img\["status"\] != ARCHIVED:  # an archived sheet picture.s file is never removed$/            if True:  # MUTATED/'
+
+# 803: while reopened, shots keep the archived sheet as their identity refs (not the new pictures)
+test_mutation 803 "reopened sheet: identity refs stay the archived sheet until the relock" \
+    "hfvg/cast_store.py" \
+    "tests/test_cast_sheet_reopen.py::test_shots_plan_with_the_archived_sheet_until_the_new_one_is_locked" \
+    sed -i '/^def locked_sheet(/,/^    return sorted(/ s/^    if version\.get("sheet_reopen"):$/    if False:  # MUTATED/'
+
+# 804: while reopened, the lock is verified against the archived sheet it was made over
+test_mutation 804 "reopened sheet: the lock still verifies against the archived sheet" \
+    "hfvg/cast_store.py" \
+    "tests/test_cast_sheet_reopen.py::test_a_reopen_archives_the_sheet_and_keeps_the_lock_words_and_uploads" \
+    sed -i '/^def _locked_images(/,/^    return / s/^    if not reopen\["sheet_reopen"\]:$/    if True:  # MUTATED/'
+
+# 805: a library holds at most MAX_REFERENCES_PER_KIND places (and as many outfits), apart from its characters
+test_mutation 805 "places and outfits: each kind stops at its own limit" \
+    "hfvg/cast_store.py" \
+    "tests/test_reference_sheets_api.py::test_a_kind_at_its_limit_refuses_one_more" \
+    sed -i 's/^    if asset_kind != CHARACTER_KIND and count >= MAX_REFERENCES_PER_KIND:$/    if False:  # MUTATED/'
+
+# 806: an outfit is linked only to a character of its own cast (not a place, not another cast's character)
+test_mutation 806 "places and outfits: an outfit's wearer is a character of the same cast" \
+    "hfvg/cast_store.py" \
+    "tests/test_reference_sheets_api.py::test_places_and_outfits_follow_the_cast_library_rules" \
+    sed -i 's/^    if row\["kind"\] != CHARACTER_KIND or (row\["library_kind"\], row\["library_id"\]) != tuple(library):$/    if False:  # MUTATED/'
+
+# 807: only an outfit is linked to a character
+test_mutation 807 "places and outfits: a place has no wearer" \
+    "hfvg/cast_store.py" \
+    "tests/test_reference_sheets_api.py::test_places_and_outfits_follow_the_cast_library_rules" \
+    sed -i '/^def _wearer(/,/^    return row/ s/^    if kind != "outfit":$/    if False:  # MUTATED/'
+
+# 808: a shot cannot dress a character in an outfit linked to another character
+test_mutation 808 "shot plan: an outfit linked to one character is not worn by another" \
+    "hfvg/cast_plan.py" \
+    "tests/test_reference_sheets.py::test_an_outfit_linked_to_one_character_is_not_worn_by_another" \
+    sed -i 's/^    if outfit\.get("wearer_id") and outfit\["wearer_id"\] != character\["character_id"\]:$/    if False:  # MUTATED/'
+
+# 809: what a character wears must be an outfit (a place named as an outfit is refused)
+test_mutation 809 "shot plan: a place is not worn as an outfit" \
+    "hfvg/cast_plan.py" \
+    "tests/test_reference_sheets_api.py::test_the_shot_editor_picks_a_place_and_outfits" \
+    sed -i 's/^    if outfit is None or outfit\["kind"\] != "outfit":$/    if outfit is None:  # MUTATED/'
+
+# 810: a shot's place must be a place (an outfit named as the place is refused)
+test_mutation 810 "shot plan: an outfit is not a shot's place" \
+    "hfvg/cast_plan.py" \
+    "tests/test_reference_sheets.py::test_an_outfit_linked_to_one_character_is_not_worn_by_another" \
+    sed -i 's/^        if place_ref is not None and place_ref\["kind"\] != "place":$/        if False:  # MUTATED/'
+
+# 811: ref priority over the provider limit: worn outfits' pictures come before the place's, then props
+test_mutation 811 "shot plan: worn outfits, then the place, then props in the ref priority" \
+    "hfvg/cast_plan.py" \
+    "tests/test_reference_sheets.py::test_ref_priority_when_the_pictures_do_not_fit" \
+    sed -i 's/^        things = worn_things + place_things + things$/        things = place_things + worn_things + things  # MUTATED/'
+
+# 812: a place's or outfit's lock covers every one of its sheet views
+test_mutation 812 "reference lock: the lock hash covers every view of the sheet" \
+    "hfvg/cast_store.py" \
+    "tests/test_reference_sheets.py::test_a_place_locks_like_a_character_and_its_lock_covers_every_view" \
+    sed -i '/^def _lock_snapshot(/,/^    return snapshot$/ s/^        snapshot\["images"\] += .*is_view_role(r)\]$/        pass  # MUTATED/'
+
+# 813: relocking a reopened place sheet needs every view the show lists, not only the main view
+test_mutation 813 "reference relock: the new sheet needs every listed view" \
+    "hfvg/cast_store.py" \
+    "tests/test_reference_sheets_api.py::test_only_an_admin_reopens_and_relocks_a_place_sheet" \
+    sed -i '/^def relock_sheets(/,/^    return get_version/ s/^        missing = \[r for r in (MASTER_ROLE, \*_further_roles(character, episode_id)) if r not in have\]$/        missing = [r for r in (MASTER_ROLE,) if r not in have]  # MUTATED/'
+
+# 814: a show's own place and outfit sheet views replace the neutral ones
+test_mutation 814 "show profile: a show's own sheet views for places and outfits" \
+    "hfvg/show_profile.py" \
+    "tests/test_reference_sheets.py::test_neutral_sheets_and_a_show_s_own_views" \
+    sed -i 's/^        return self\.reference_sheets\.get(kind) or NEUTRAL_REFERENCE_SHEETS\[kind\]$/        return NEUTRAL_REFERENCE_SHEETS[kind]  # MUTATED/'
+
+# 815: a place sheet shows no people or characters
+test_mutation 815 "reference sheet: a place sheet asks for no people in view" \
+    "hfvg/cast_sheets.py" \
+    "tests/test_reference_sheets.py::test_a_place_sheet_is_planned_from_the_show_views_with_no_character_framing" \
+    sed -i 's/^    "place": "No people and no characters in view\.",$/    "place": "",  # MUTATED/'
+
+# 816: the shot editor drops the version of the old place when a shot's place changes
+test_mutation 816 "shot editor: a new place drops the old place's version" \
+    "api/shot_plan_routes.py" \
+    "tests/test_reference_sheets_api.py::test_the_shot_editor_picks_a_place_and_outfits" \
+    sed -i 's/^                    item\.pop("place_version", None)$/                    pass  # MUTATED/'
+
+# 817: the identity judge is told which outfit the shot names for the character
+test_mutation 817 "identity judge: told the outfit the shot names" \
+    "hfvg/qc/identity.py" \
+    "tests/test_show_profile_all_human.py::test_the_identity_judge_compares_the_clothes_with_the_outfit_the_shot_names" \
+    sed -i 's/^        if criteria\.wardrobe:$/        if False:  # MUTATED/'
+
+# 818: an identity answer is cached per outfit (the outfit is part of the cache key when a shot names one)
+test_mutation 818 "identity judge: answers keyed by the outfit the shot names" \
+    "hfvg/qc/identity.py" \
+    "tests/test_show_profile_all_human.py::test_the_identity_judge_compares_the_clothes_with_the_outfit_the_shot_names" \
+    sed -i '/^    def key(self)/,/^        return key$/ s/^        if self\.wardrobe:$/        if False:  # MUTATED/'
+
+# 819: a series library's place or outfit is added only by the series owner (the app-wide guard checks
+# only the episode owner)
+test_mutation 819 "places and outfits: only the series owner adds one to a series library" \
+    "api/cast_routes.py" \
+    "tests/test_reference_sheets_api.py::test_a_series_library_s_places_need_the_series_owner" \
+    sed -i '/^async def create_reference(/,/^create_reference\.allow_members/ s/^    await _require_library_writer(library, authorization, studio_admin_token)$/    pass  # MUTATED/'
+
+# 820: a series library's place or outfit is edited only by the series owner
+test_mutation 820 "places and outfits: only the series owner edits one of a series library" \
+    "api/cast_routes.py" \
+    "tests/test_reference_sheets_api.py::test_a_series_library_s_places_need_the_series_owner" \
+    sed -i '/^async def update_reference(/,/^update_reference\.allow_members/ s/^    await _require_library_writer(library, authorization, studio_admin_token)$/    pass  # MUTATED/'
+
+# 821: a series library's place or outfit is added from a photo only by the series owner
+test_mutation 821 "places and outfits: only the series owner adds one from a photo to a series library" \
+    "api/cast_routes.py" \
+    "tests/test_reference_sheets_api.py::test_a_series_library_s_places_need_the_series_owner" \
+    sed -i '/^async def create_reference_with_picture(/,/^create_reference_with_picture\.allow_members/ s/^    await _require_library_writer(library, authorization, studio_admin_token)$/    pass  # MUTATED/'
+
+# 822: a cast entry keeps the outfit version it names
+test_mutation 822 "cast entries: an outfit's version is kept" \
+    "hfvg/cast_prompt.py" \
+    "tests/test_reference_sheets.py::test_cast_entries_parse_an_outfit_only_with_its_keys" \
+    sed -i '/^def _parse_wear(/,/^    return wear$/ s/^        wear\["outfit_version"\] = outfit_version$/        pass  # MUTATED/'
+
 # Print final summary (no `set -e` exit here: the results file and the clean-tree check must run)
 if print_summary; then exit_code=0; else exit_code=1; fi
 

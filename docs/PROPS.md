@@ -12,7 +12,9 @@ and prompts. Every change is kept in the shot's history.
 
 For the creator-facing steps see [CAST-HOWTO.md](CAST-HOWTO.md#7-props-and-places). A series' places
 and props are also its Universe's, changed from the Universe page and shown on each episode's strip:
-see [WORLDS.md](WORLDS.md).
+see [WORLDS.md](WORLDS.md). A place that needs its own locked sheet (several views, versions, the
+lock rules of a character) and outfits are kept in the cast library instead
+([CAST.md](CAST.md#places-and-outfits)); shots pick either kind of place the same way.
 
 | Piece | Code |
 |---|---|
@@ -74,7 +76,9 @@ refused: a run keeps the words and photos it planned with.
 {"id": "S03", "prompt": "...", "cast": ["mara"], "place": "harbour-cabin", "props": ["red-umbrella"]}
 ```
 
-- `place` is one place id. `props` is up to 4 prop ids.
+- `place` is one place id: a place of this library, or a place of the cast library (CAST.md, Places
+  and outfits; with an optional `place_version`). The two never share an id. `props` is up to 4 prop
+  ids.
 - The shot plan editor writes these keys (below). They can also be written by hand.
 - The run refuses the plan, dry or live, like a cast error, for any of these:
   - an id the library does not have;
@@ -91,19 +95,21 @@ refused: a run keeps the words and photos it planned with.
 The same planning as the cast, in the same places: the run's parse activity, the API's preflight and
 start checks, and the editor's preview. For a shot with a place or props:
 
-1. **Refs.** The order is:
+1. **Refs.** The order is (CAST.md, Reference priority):
    - the cast lineup (two or more characters);
    - each character's first picture;
-   - the place's main photo, then each prop's main photo;
+   - each worn outfit's first picture (outfits of the cast library);
+   - the place's main photo (a cast place: its locked main view), then each prop's main photo;
    - the characters' further pictures;
-   - the further photos.
+   - the further photos and views of the outfits, the place and the props.
 
    The room is the cast's: the still model's `max_refs`, minus the reserved anchor slot, minus the
    shot's own refs. What does not fit goes into the one grid sheet, and the plan notes say so. The
    keys are the cast image keys (`cast:img:<sha256>.<ext>`), so they resolve without `refs.json` and
    the G2 re-check finds them.
-2. **Prompt facts.** `shot_meta.props` holds the place, then the props, each as `{slug, kind, name,
-   clause}`.
+2. **Prompt facts.** `shot_meta.props` holds the place, then the outfits the shot's characters wear,
+   then the props, each as `{slug, kind, name, clause}` (an outfit also with its `wearer`; its clause
+   ends with ", worn by <Name>.").
 
 ## Prompts
 
@@ -126,8 +132,14 @@ start checks, and the editor's preview. For a shot with a place or props:
 
 - every shot's prompts (`prompt`, `end_prompt`, `clip_prompt`) and its `cast`, `props` and `place`;
 - what the picks plan to (`refs` labels, `notes`, `errors`) and the shot's `history` (latest 20);
-- the cast and the props and places to pick from;
+- the cast, the props and places to pick from, and the cast library's `places` and `outfits` (each
+  with `kind`, `wearer_id`, `locked` and its `versions`);
 - `phase`, `may_change` and `can_edit`.
+
+The editor offers both kinds of place in one row, and for each picked character the outfits they may
+wear (linked to them or to nobody); a picked outfit is written into the character's `cast` entry
+(`{"character": "mara", "outfit": "winter-coat"}`). Changing the place drops a `place_version` the
+old place had.
 
 `POST /api/episodes/{id}/shot-plan` takes `{"shots": {"S01": {...changes}}, "note": "..."}`:
 
@@ -135,6 +147,8 @@ start checks, and the editor's preview. For a shot with a place or props:
   - `prompt` (the still prompt) cannot be empty.
   - An empty `end_prompt` or `clip_prompt` removes it; the still prompt is used.
   - An empty `cast`, `props` or `place` removes the pick.
+  - A `cast` entry may name an outfit; an outfit linked to another character, or one the library does
+    not have, answers **400**.
 - **Limits.** At most 6,000 characters per prompt and 300 for the note.
 - **Checks before the write.** The prompts get the content checks of the cast text. The new
   `shots.json` must pass the run's own parse and cast planning (unknown ids and the wrong kind answer

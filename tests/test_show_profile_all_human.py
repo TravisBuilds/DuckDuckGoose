@@ -1,9 +1,10 @@
 """A show with no animals runs on its own show data, no code change: tests/fixtures/shows/human_satire
 is a satire with invented people (two candidates in suits, a moderator, an audience), one shot with
-nobody in frame, one with a character alone and one with a prop. Its show.json declares its body
-preset, sheet lead, identity signs, lint clauses and shot flag; it declares no flag figures and no
-playbook rules, and real people stay refused. Every check drives the pipeline's own entry points
-with that data. No network, no spend."""
+nobody in frame on its set (a place of the cast library), one with a character alone wearing an
+outfit of the cast library and one with a prop. Its show.json declares its body preset, sheet lead,
+place and outfit sheet views, identity signs, lint clauses and shot flag; it declares no flag figures
+and no playbook rules, and real people stay refused. Every check drives the pipeline's own entry
+points with that data. No network, no spend."""
 
 from __future__ import annotations
 
@@ -484,6 +485,45 @@ def test_a_locked_look_with_a_show_preset_can_be_revised(cast):
     assert cast_store.get_character(cid)["body_type"] == "seated_desk"
 
 
+def test_the_place_and_outfit_sheets_use_the_shows_own_views(cast):
+    from hfvg import cast_store
+    from hfvg.cast_sheets import SHEET_BODIES, placeholder_image
+
+    data = json.loads((FIXTURE / "cast.json").read_text(encoding="utf-8"))
+    place, outfit = data["places"][0], data["outfits"][0]
+    stage = cast_store.create_reference(("episode", EP), "place", place["name"], place["description"],
+                                        slug=place["slug"], actor="tester")
+    suit = cast_store.create_reference(("episode", EP), "outfit", outfit["name"], outfit["description"],
+                                       slug=outfit["slug"], actor="tester",
+                                       wearer_id=cast[outfit["wearer"]]["character_id"])
+    assert resolve_show_profile(EP).summary()["reference_sheets"] == {"place": ["audience", "camera", "lights_down"],
+                                                                     "outfit": ["front", "back"]}
+    options = _plan(stage, "options", source="text")
+    for job in options:
+        assert job["prompt"].startswith("Satire set design reference. Debate stage (the setting): an invented "
+                                        "television debate stage"), job["prompt"]
+        assert "seen from the audience seats" in job["prompt"] and job["aspect_ratio"] == "16:9"
+        assert job["placeholder"] == [1024, 576]
+    assert Image.open(io.BytesIO(placeholder_image(options[0]))).size == (1024, 576)
+    worn = _plan(suit, "options", source="text")
+    assert all(j["prompt"].startswith("Satire wardrobe reference. Election night suit (outfit): a burgundy")
+               and "plain dress form" in j["prompt"] and j["aspect_ratio"] == "3:4" for j in worn)
+    further = {}
+    for ref in (stage, suit):
+        option = cast_store.add_generated_image(ref["character_id"], 1, _png(), role=cast_store.OPTION_ROLE,
+                                                job_id=f"o-{ref['character_id']}", placeholder=True, actor="t",
+                                                episode_id=EP)
+        cast_store.pick_master(ref["character_id"], 1, option["image_id"], "t", episode_id=EP)
+        further[ref["slug"]] = _plan(ref, "turnaround")
+    assert [j["view"] for j in further["debate-stage"]] == ["view_camera", "view_lights_down"]
+    assert [j["view"] for j in further["election-night-suit"]] == ["view_back"]
+    assert "studio lights dimmed between takes" in further["debate-stage"][1]["prompt"]
+    for job in options + worn + further["debate-stage"] + further["election-night-suit"]:
+        assert not species_words(job["prompt"]) and "original character" not in job["prompt"], job["prompt"]
+        assert not any(body["frame"] in job["prompt"] for body in SHEET_BODIES.values()), job["prompt"]
+        assert "body_type" not in job
+
+
 def _png() -> bytes:
     from tests.cast_helpers import image_bytes
     return image_bytes(seed=7)
@@ -559,8 +599,8 @@ def assumed_words(text: str) -> set[str]:
 @pytest.fixture
 async def judged(satire, tmp_path, monkeypatch):
     """The fixture show as a live episode (the judges' ledger) with its cast.json locked in the
-    episode's cast library and its prop in the prop library, so the shot plans carry the cast entries
-    and the prop the planner writes."""
+    episode's cast library (its characters, its place and its outfit) and its prop in the prop library,
+    so the shot plans carry the cast entries, the place, the outfit and the prop the planner writes."""
     from hfvg import cast_store
     from tests.cast_helpers import complete_sheet, new_prop
     from tests.qc_judge_helpers import live_episode, reset_registries
@@ -577,8 +617,35 @@ async def judged(satire, tmp_path, monkeypatch):
     for row in data["props"]:
         new_prop(("episode", EP), name=row["name"], kind=row["kind"], description=row["description"],
                  slug=row["slug"])
+    _references(data)
     yield db
     reset_registries()
+
+
+def _references(data: dict) -> dict:
+    """The fixture's places and outfits in the episode's cast library, each with a complete sheet of the
+    show's own views (main view, then the further views), locked."""
+    from hfvg import cast_store
+    from tests.cast_helpers import image_bytes
+
+    library = ("episode", EP)
+    characters = {c["slug"]: c for c in cast_store.list_characters(library)}
+    profile = resolve_show_profile(EP)
+    out = {}
+    for kind, rows in (("place", data["places"]), ("outfit", data["outfits"])):
+        views = profile.reference_sheet(kind).views[1:]
+        roles = [cast_store.MASTER_ROLE, *(cast_store.view_role(v.id) for v in views)]
+        for i, row in enumerate(rows):
+            wearer = characters[row["wearer"]]["character_id"] if row.get("wearer") else None
+            ref = cast_store.create_reference(library, kind, row["name"], row["description"], slug=row["slug"],
+                                              actor="tester", wearer_id=wearer)
+            for n, role in enumerate(roles):
+                cast_store.add_generated_image(ref["character_id"], 1, image_bytes(size=(960, 640), seed=400 + 10 * i + n),
+                                               role=role, job_id=f"castsheet-{ref['character_id']}-v1-{role}-a1",
+                                               placeholder=False, actor="tester", episode_id=EP)
+            cast_store.approve_version(ref["character_id"], 1, "tester", episode_id=EP)
+            out[row["slug"]] = cast_store.get_character(ref["character_id"])
+    return out
 
 
 def _metas() -> dict:
@@ -657,6 +724,42 @@ async def test_the_counters_request_names_the_shows_people_in_their_own_words(ju
         assert not assumed_words(call["system"]) and not assumed_words(call["text"]), call["text"]
 
 
+async def test_the_counter_names_the_outfit_the_moderator_wears_as_not_a_figure(judged, tmp_path):
+    """The outfit a shot names is one of the shot's props: the counter names it as not a figure, and
+    sends only the character's sheet, labelled with its id and name."""
+    from hfvg.qc import vision_counter
+    from hfvg.qc.g2_headcount import check_still_headcount
+    from hfvg.qc.judges import FakeJudgeClient, JudgeService
+
+    metas = _metas()
+    fake = FakeJudgeClient({"figures": {"moderator": {"count": 1, "matches": True}}, "unexpected": 0,
+                            "background": 0, "confidence": 0.9, "notes": "counted"})
+    counter = vision_counter.VisionCastCounter(JudgeService(fake))
+    res = await check_still_headcount(counter, _still(tmp_path, "S03"), metas["S03"],
+                                      shot_context={"episode_id": EP, "shot_id": "S03"})
+    assert res["status"] == "PASS", res
+    (call,) = fake.calls
+    (entry,) = metas["S03"]["cast"]
+    assert f"- moderator (The Moderator): {entry['clause']}" in call["text"]
+    assert "Reference images after the frames, in order: moderator (The Moderator)." in call["text"]
+    assert ("Not figures (props and the setting): Election night suit (outfit): a burgundy trouser suit with a "
+            "white silk scarf and a gold lapel pin, worn by The Moderator.") in call["text"]
+    assert not assumed_words(call["system"]) and not assumed_words(call["text"]), call["text"]
+
+
+async def test_a_recorded_count_counts_the_moderator_and_not_the_outfit(judged):
+    """A reviewer's count of S03 is checked against the same figures when it is recorded: the
+    moderator, and not the outfit the moderator wears."""
+    from hfvg.qc.g2_headcount import check_declared
+    from hfvg.qc.headcount import show_flag_figures
+
+    meta, flags = _metas()["S03"], show_flag_figures(EP)
+    check_declared({"moderator": 1}, meta, "S03 v1", flags)
+    with pytest.raises(ValueError, match=re.escape("figure id 'election-night-suit' is not one S03 v1 declares "
+                                                   "(moderator)")):
+        check_declared({"moderator": 1, "election-night-suit": 1}, meta, "S03 v1", flags)
+
+
 def _register_identity(fake) -> None:
     from hfvg.qc.identity import VisionCharacterDetector, VisionIdentityJudge, set_identity_judge
     from hfvg.qc.judges import JudgeService
@@ -690,6 +793,71 @@ async def test_the_identity_judge_uses_the_shows_identity_signs(judged, tmp_path
     res = await identity_review(_still(tmp_path, "S02", seed=1), kind="still", episode_id=EP, shot_id="S02",
                                 shot_meta=meta)
     assert res["status"] == "FAIL" and res["reason"].startswith("Candidate Blue: Drift detected: suit"), res
+
+
+async def test_the_shots_plan_the_shows_set_and_the_outfit_its_moderator_wears(judged):
+    from hfvg import cast_plan, cast_store
+    from hfvg.shot_data import load_shot_plans
+
+    plans = load_shot_plans(EP, require=False)
+    metas = {sid: plan["shot_meta"] for sid, plan in plans.items()}
+    stage = cast_store.find_reference(("episode", EP), "place", "debate-stage")
+    suit = cast_store.find_reference(("episode", EP), "outfit", "election-night-suit")
+    assert metas["S01"]["props"] == [{
+        "slug": "debate-stage", "kind": "place", "name": "Debate stage", "version": 1, "locked": True,
+        "clause": "Debate stage (the setting): an invented television debate stage with two lecterns, a curved news "
+                  "desk and a blue backdrop of city lights."}]
+    assert metas["S03"]["props"] == [{
+        "slug": "election-night-suit", "kind": "outfit", "name": "Election night suit", "version": 1, "locked": True,
+        "wearer": "moderator",
+        "clause": "Election night suit (outfit): a burgundy trouser suit with a white silk scarf and a gold lapel pin, "
+                  "worn by The Moderator."}]
+    stage_sheet = cast_store.locked_sheet(cast_store.get_version(stage["character_id"], 1))
+    assert plans["S01"]["ref_keys"] == [cast_plan.image_key(i) for i in sorted(
+        stage_sheet, key=lambda i: ["master", "view_camera", "view_lights_down"].index(i["role"]))]
+    moderator = cast_store.find_character(("episode", EP), "moderator")
+    master = next(i for i in cast_store.locked_sheet(cast_store.get_version(moderator["character_id"], 1))
+                  if i["role"] == cast_store.MASTER_ROLE)
+    suit_master = next(i for i in cast_store.locked_sheet(cast_store.get_version(suit["character_id"], 1))
+                       if i["role"] == cast_store.MASTER_ROLE)
+    assert plans["S03"]["ref_keys"][:2] == [cast_plan.image_key(master), cast_plan.image_key(suit_master)]
+    assert "props" not in metas["S02"] and "props" not in metas["S04"]
+    assert metas["S05"]["props"][0]["slug"] == "desk-bell"
+    assert not species_words(json.dumps(metas))
+
+
+async def test_the_identity_judge_compares_the_clothes_with_the_outfit_the_shot_names(judged, tmp_path):
+    from hfvg.qc.identity import identity_review
+    from tests.qc_judge_helpers import detect_answer, identity_answer, routed_client
+
+    metas = _metas()
+    signs = tuple(resolve_show_profile(EP).identity_profiles["invented_person"].signs)
+    fake = routed_client(detect=[detect_answer("moderator"), detect_answer("candidate-grey", "candidate-blue")],
+                         identity=[identity_answer(signs=signs)] * 3)
+    _register_identity(fake)
+    res = await identity_review(_still(tmp_path, "S03"), kind="still", episode_id=EP, shot_id="S03",
+                                shot_meta=metas["S03"])
+    assert res["status"] == "PASS", res
+    (judge,) = [c for c in fake.calls if c["judge"] == "identity"]
+    assert judge["text"].endswith(
+        "\nIn this shot The Moderator wears another outfit than the sheet's: Election night suit (outfit): a "
+        "burgundy trouser suit with a white silk scarf and a gold lapel pin, worn by The Moderator. Judge the "
+        "clothes against this outfit, and everything else against the sheet.")
+    res = await identity_review(_still(tmp_path, "S02"), kind="still", episode_id=EP, shot_id="S02",
+                                shot_meta=metas["S02"])
+    assert res["status"] == "PASS", res
+    for call in [c for c in fake.calls if c["judge"] == "identity"][1:]:
+        assert "another outfit" not in call["text"], "a shot without an outfit asks as before"
+    for call in fake.calls:
+        assert not assumed_words(call["system"]) and not assumed_words(call["text"]), call["text"]
+    from dataclasses import replace
+
+    from hfvg.qc.identity import locked_cast_criteria
+    (moderator,), _ = locked_cast_criteria(EP, metas["S03"])
+    assert moderator.wardrobe.startswith("Election night suit (outfit): a burgundy trouser suit")
+    assert moderator.key() == {**replace(moderator, wardrobe="").key(), "wardrobe": moderator.wardrobe}
+    plain, _ = locked_cast_criteria(EP, metas["S02"])
+    assert plain and all(c.wardrobe == "" and "wardrobe" not in c.key() for c in plain)
 
 
 async def test_a_style_note_follows_the_judges_instructions_and_keys_their_answers(judged, satire, tmp_path):

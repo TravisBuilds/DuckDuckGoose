@@ -50,9 +50,10 @@ def _item_row(conn: sqlite3.Connection, prop_id: str) -> sqlite3.Row:
     return row
 
 
-def _unique_slug(conn: sqlite3.Connection, library: tuple[str, str], wanted: str) -> str:
+def _unique_slug(conn: sqlite3.Connection, library: tuple[str, str], wanted: str,
+                 also_taken: frozenset | set = frozenset()) -> str:
     taken = {r[0] for r in conn.execute("SELECT slug FROM prop_items WHERE library_kind = ? AND library_id = ?",
-                                        library)}
+                                        library)} | set(also_taken)
     if wanted not in taken:
         return wanted
     for n in range(2, 100):
@@ -80,12 +81,17 @@ def _insert_item(conn: sqlite3.Connection, library: tuple[str, str], fields: dic
     if count >= MAX_ITEMS_PER_LIBRARY:
         raise CastConflict(f"This library already has {count} props and places (the limit is {MAX_ITEMS_PER_LIBRARY})")
     slug = fields["slug"]
+    # a shot's place names a place of either library, so a place id is never used by both
+    cast_places = cast_store.place_slugs(conn, library, "cast") if fields["kind"] == "place" else set()
     if slug is not None:
         if conn.execute("SELECT 1 FROM prop_items WHERE library_kind = ? AND library_id = ? AND slug = ?",
                         (*library, slug)).fetchone():
             raise CastConflict(f"A prop or place with the id {slug!r} already exists in this library")
+        if slug in cast_places:
+            raise CastConflict(f"The cast library already has a place with the id {slug!r}; use it, or pick "
+                               "another id")
     else:
-        slug = _unique_slug(conn, library, slugify(fields["name"]))
+        slug = _unique_slug(conn, library, slugify(fields["name"]), cast_places)
     prop_id = _new_id("pr")
     now = _now()
     conn.execute("INSERT INTO prop_items (prop_id, library_kind, library_id, kind, slug, name, description, "

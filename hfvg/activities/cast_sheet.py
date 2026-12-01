@@ -8,7 +8,8 @@ Same guards and order as the still submit (hfvg.activities.studio_generation) an
   L1_refs USD reserve (episode cap, line cap, stop threshold, GC.01 balance required) -> submit
   (idempotency key from the job id) -> per-job ledger row with the episode owner (dashboard) ->
   poll with heartbeats -> commit (credits + USD, actual cost when the provider reports it) ->
-  download -> stored in the cast library (refused if the version was locked meanwhile).
+  download -> stored in the cast library (refused if the version was locked meanwhile; a locked
+  version takes sheet pictures only while an admin has them reopened, cast_store.reopen_sheets).
 
 A failure before the provider completes releases both holds; a poll that runs out keeps them and
 hands the job to the reconciler (job type ``cast_sheet``, see reconcile_cast_sheet_job_activity).
@@ -145,8 +146,9 @@ async def generate_cast_sheet_image_activity(job: dict) -> dict:
 
 
 def _admit(job: dict) -> dict | None:
-    """The checks before any work: the version exists and is not locked, the model takes the refs,
-    the prompt passes the content policy. Returns the job's already stored image, if any."""
+    """The checks before any work: the version exists and is not locked (unless an admin reopened its
+    sheet pictures), the model takes the refs, the prompt passes the content policy. Returns the job's
+    already stored image, if any."""
     job_id = job["job_id"]
     try:
         version = cast_store.get_version(job["character_id"], int(job["version"]))
@@ -155,7 +157,7 @@ def _admit(job: dict) -> dict | None:
     except (cast_store.CastError, SheetPlanError) as e:
         cast_store.update_sheet_job(job_id, status="refused", error=str(e))
         raise _refuse(str(e)) from None
-    if version["locked"]:
+    if version["locked"] and not version["sheet_reopen"]:
         cast_store.update_sheet_job(job_id, status="refused", error="version locked")
         raise _refuse(f"Version {job['version']} is locked; nothing is generated for a locked sheet")
     problems = prompt_problems(job["prompt"])

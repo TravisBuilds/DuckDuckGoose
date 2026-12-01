@@ -2,9 +2,10 @@
 
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { API_URL, ApiError, apiFetch, postJson } from '@/lib/studio-api';
+import { outfitChoices } from '@/lib/cast.mjs';
 import {
-  castSlug, draftProblem, draftValue, historyText, historyValue, planStateText, savedText, shotChanges,
-  shotPlanChanges, toggleCastEntry, togglePick,
+  castSlug, draftProblem, draftValue, entryOutfit, historyText, historyValue, planStateText, savedText, setEntryOutfit,
+  shotChanges, shotPlanChanges, toggleCastEntry, togglePick,
 } from '@/lib/props.mjs';
 import type { ShotDraft, ShotPlanSaveResponse, ShotPlanShot, ShotPlanView } from '@/lib/props.mjs';
 import { formatLocalDateTime } from '@/lib/time';
@@ -12,9 +13,10 @@ import { btnPrimary, btnSecondary, chip, focusRing, input as field, link, tones 
 import { useMe } from '@/components/StudioShell';
 
 /**
- * Each shot's place, props and cast, and its prompts, until the shot plan is approved
- * (api/shot_plan_routes.py): a picked prop or place sends its photos with the shot and adds its
- * description to the shot's prompt. While the run waits for the shot plan approval, a save is checked
+ * Each shot's place, props and cast, the outfit each character wears, and its prompts, until the shot
+ * plan is approved (api/shot_plan_routes.py): a picked prop or place sends its photos with the shot and
+ * adds its description to the shot's prompt; a place or outfit of the cast library sends its locked
+ * sheet (its photos until it is locked). While the run waits for the shot plan approval, a save is checked
  * again by the run (what each shot asks for, and its price) before it counts; after the approval the
  * plan is locked.
  * Every saved change is kept in the shot's history. Only the episode's owner or an admin may save.
@@ -87,10 +89,16 @@ function ShotCard({ view, shot, draft, canEdit, saving, editing, onEditing, onCh
   const cast = draftValue(shot, draft, 'cast');
   const prompt = draftValue(shot, draft, 'prompt');
   const changed = Object.keys(shotChanges(shot, draft)).length > 0;
-  const places = view.props.filter((p) => p.kind === 'place');
+  const castPlaces = view.places ?? [];
+  const outfits = view.outfits ?? [];
+  const places = [
+    ...castPlaces.map((p) => ({ slug: p.slug, name: p.locked ? p.name : `${p.name} (not locked yet)`, thumb_url: p.thumb_url })),
+    ...view.props.filter((p) => p.kind === 'place'),
+  ];
   const things = view.props.filter((p) => p.kind === 'prop');
   const names: Record<string, string> = Object.fromEntries([
     ...view.props.map((p) => [p.slug, p.name]), ...view.characters.map((c) => [c.slug, c.name]),
+    ...castPlaces.map((p) => [p.slug, p.name]), ...outfits.map((o) => [o.slug, o.name]),
   ]);
   const maxProps = view.limits.max_props_per_shot;
   const maxCast = view.limits.max_cast_per_shot;
@@ -174,6 +182,32 @@ function ShotCard({ view, shot, draft, canEdit, saving, editing, onEditing, onCh
           })}
         </PickRow>
       )}
+      {outfits.length > 0 && (cast ?? []).map((entry) => {
+        const slug = castSlug(entry);
+        const character = view.characters.find((c) => c.slug === slug);
+        const worn = entryOutfit(entry);
+        const choices = outfitChoices(outfits, character);
+        if (!character || (choices.length === 0 && !worn)) return null;
+        const id = `plan-outfit-${sid}-${slug}`;
+        return (
+          <div key={slug} className="mt-2 flex flex-wrap items-center gap-2">
+            <label htmlFor={id} className="text-sm font-medium">{character.name} wears</label>
+            <select id={id} value={worn} disabled={disabled} data-testid={id}
+              onChange={(e) => onChange({ cast: setEntryOutfit(cast ?? [], slug, e.target.value) })}
+              className={`${field} w-auto min-w-0 max-w-full`}>
+              <option value="">The clothes of their look</option>
+              {choices.map((o) => (
+                <option key={o.slug} value={o.slug}>{o.name}{o.locked ? '' : ' (not locked yet)'}</option>
+              ))}
+              {worn && !choices.some((o) => o.slug === worn) && (
+                <option value={worn}>
+                  {names[worn] ? `${names[worn]} (linked to someone else)` : `${worn} (no longer in the cast library)`}
+                </option>
+              )}
+            </select>
+          </div>
+        );
+      })}
 
       <p className={`mt-3 ${hint}`} data-testid={`plan-refs-${sid}`}>
         {changed
@@ -291,10 +325,10 @@ export default function ShotPlanEditor({ episodeId, refreshKey, onDirty, onSaved
       {view.phase.replanning && (
         <p className="mt-2 text-sm text-amber-800" role="status">Checking the last change to the shot plan…</p>
       )}
-      {view.uploaded && view.props.length === 0 && view.can_edit && (
+      {view.uploaded && view.props.length === 0 && (view.places ?? []).length === 0 && view.can_edit && (
         <p className="mt-2 rounded-lg bg-gray-50 p-3 text-sm text-gray-700" data-testid="plan-no-props">
           No props or places to pick yet. Add them under <a href="#props" className={link}>Props &amp; places</a> with a photo,
-          then pick them here for each shot.
+          or a place with its own sheet under <a href="#cast" className={link}>Cast</a>, then pick them here for each shot.
         </p>
       )}
       {view.errors.length > 0 && (

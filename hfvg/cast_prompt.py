@@ -17,6 +17,11 @@ clauses after the characters' and the lint requires them; clip prompts get one s
 naming them (a continuity lock, :func:`props_clip_lock`), since the clip starts from the still that
 already shows them.
 
+A place can also be a reference place of the cast library (its locked sheet), and a cast entry can
+name the outfit its character wears: ``{"character": "moss", "outfit": "gala-suit"}`` (an outfit of
+the cast library, ``outfit_version`` optional). Both plan into ``shot_meta["props"]`` like a prop
+(kind ``place`` or ``outfit``; an outfit's clause says who wears it, :func:`worn_clause`).
+
 Shots without a cast or props and kits without a ``text_policy`` carry none of these keys: their
 prompts and lint are exactly as before.
 """
@@ -64,7 +69,9 @@ def is_cast_key(key: Any) -> bool:
 
 
 def parse_cast_request(raw: Any, sid: str) -> list[dict]:
-    """shots.json ``cast`` -> ``[{"character": slug, "version": int | None}]`` (raises ValueError)."""
+    """shots.json ``cast`` -> ``[{"character": slug, "version": int | None}]`` (raises ValueError). An
+    entry naming the outfit the character wears (an outfit of the cast library) also has ``outfit`` and,
+    when it names one, ``outfit_version``."""
     if raw is None:
         return []
     if not isinstance(raw, list):
@@ -74,13 +81,15 @@ def parse_cast_request(raw: Any, sid: str) -> list[dict]:
     out: list[dict] = []
     seen: set[str] = set()
     for i, entry in enumerate(raw):
-        version = None
+        version, wear = None, {}
         if isinstance(entry, str):
             slug = entry.strip()
         elif isinstance(entry, dict):
-            unknown = sorted(set(entry) - {"character", "version"})
+            unknown = sorted(set(entry) - {"character", "version", "outfit", "outfit_version"})
             if unknown:
-                raise ValueError(f"shot {sid}: cast[{i}] has unknown keys {unknown} (use character, version)")
+                raise ValueError(f"shot {sid}: cast[{i}] has unknown keys {unknown} "
+                                 "(use character, version, outfit, outfit_version)")
+            wear = _parse_wear(entry, f"shot {sid}: cast[{i}]")
             slug = entry.get("character")
             if not isinstance(slug, str):
                 raise ValueError(f"shot {sid}: cast[{i}].character must be a character id string")
@@ -96,8 +105,27 @@ def parse_cast_request(raw: Any, sid: str) -> list[dict]:
         if slug in seen:
             raise ValueError(f"shot {sid}: character {slug!r} is listed twice in cast")
         seen.add(slug)
-        out.append({"character": slug, "version": version})
+        out.append({"character": slug, "version": version, **wear})
     return out
+
+
+def _parse_wear(entry: dict, where: str) -> dict:
+    """A cast entry's ``outfit`` (an outfit id) and ``outfit_version`` (a positive integer, only with an
+    outfit); {} when it names none."""
+    outfit, outfit_version = entry.get("outfit"), entry.get("outfit_version")
+    if outfit is None:
+        if outfit_version is not None:
+            raise ValueError(f"{where}.outfit_version needs an outfit")
+        return {}
+    if not isinstance(outfit, str) or not SLUG_RE.match(outfit.strip()):
+        raise ValueError(f"{where}.outfit must be an outfit id (lower-case letters, digits and dashes)")
+    if outfit_version is not None and (isinstance(outfit_version, bool) or not isinstance(outfit_version, int)
+                                       or outfit_version < 1):
+        raise ValueError(f"{where}.outfit_version must be a positive integer, got {outfit_version!r}")
+    wear = {"outfit": outfit.strip()}
+    if outfit_version is not None:
+        wear["outfit_version"] = outfit_version
+    return wear
 
 
 def parse_props_request(props_raw: Any, place_raw: Any, sid: str) -> tuple[list[str], str | None]:
@@ -160,6 +188,24 @@ def prop_clause(name: str, description: str, kind: str) -> str:
     return (f"{label}: {description}" if description else label) + "."
 
 
+def reference_clause(kind: str, name: str, description: str, details: str = "") -> str:
+    """The sentence a still prompt carries for a place or an outfit of the cast library: a place is the
+    setting of the shot, an outfit is named as one; ``details`` are its version's own words."""
+    name = _one_line(name)
+    label = f"{name} (the setting)" if kind == "place" else f"{name} (outfit)"
+    description = _one_line(description).rstrip(".")
+    details = _one_line(details).rstrip(".")
+    text = f"{label}: {description}" if description else label
+    if details:
+        text += f"; {details}"
+    return text + "."
+
+
+def worn_clause(outfit_clause: str, wearer: str) -> str:
+    """An outfit's sentence in a shot: its words and who wears it."""
+    return f"{_one_line(outfit_clause).rstrip('.')}, worn by {_one_line(wearer)}."
+
+
 def _norm(text: str) -> str:
     return " ".join(str(text or "").split()).lower()
 
@@ -171,7 +217,8 @@ def cast_entries(shot_meta: dict[str, Any] | None) -> list[dict]:
 
 
 def prop_entries(shot_meta: dict[str, Any] | None) -> list[dict]:
-    """The planned place and props of a shot that carry a clause (shot_meta["props"], place first)."""
+    """The planned place, worn outfits and props of a shot that carry a clause (shot_meta["props"],
+    place first)."""
     return [p for p in ((shot_meta or {}).get("props") or [])
             if isinstance(p, dict) and _one_line(p.get("clause"))]
 

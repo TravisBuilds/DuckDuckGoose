@@ -107,12 +107,15 @@ class IdentityCriteria:
     profile: IdentityProfile = GENERIC_PROFILE
     roster: tuple[tuple[str, str, str], ...] = ()  # (slug, name, description) of each character looked for
     style_note: str = ""  # the show's judges.style_note
+    wardrobe: str = ""  # the clause of the outfit the shot names for this character (cast library outfits)
 
     def key(self) -> dict[str, Any]:
         key = {"slug": self.slug, "version": self.version, "lock_hash": self.lock_hash,
                "description": self.description, "profile": self.profile.name}
         if self.style_note:
             key["style_note"] = self.style_note
+        if self.wardrobe:
+            key["wardrobe"] = self.wardrobe
         return key
 
 
@@ -149,14 +152,17 @@ def locked_entries(shot_meta: dict | None) -> list[dict]:
 def locked_cast_criteria(episode_id: str | None, shot_meta: dict | None) -> tuple[list[IdentityCriteria], list[dict]]:
     """(criteria of every locked character the shot declares, [{character, name, reason}] that cannot be
     judged). Each character is judged with the identity profile its show's cast entry names (else
-    GENERIC_PROFILE) and the show's style note. Blocking (sqlite, file hashes): call it in a thread
-    from async code."""
+    GENERIC_PROFILE), the show's style note and the outfit the shot names for it, if any. Blocking
+    (sqlite, file hashes): call it in a thread from async code."""
     from hfvg import cast_store
+    from hfvg.cast_prompt import prop_entries
     from hfvg.show_profile import ShowProfileError, resolve_show_profile
 
     entries = locked_entries(shot_meta)
     if not entries:
         return [], []
+    worn = {p["wearer"]: p["clause"] for p in prop_entries(shot_meta)
+            if p.get("kind") == "outfit" and isinstance(p.get("wearer"), str)}
     criteria: list[IdentityCriteria] = []
     problems: list[dict] = []
     try:
@@ -186,7 +192,7 @@ def locked_cast_criteria(episode_id: str | None, shot_meta: dict | None) -> tupl
                 raise IdentityLockError(f"{character['name']} has no version {entry.get('version')}")
             found = criteria_from_lock(character, version, episode_id)
             criteria.append(replace(found, profile=show.identity_profile_for(found.slug) or found.profile,
-                                    style_note=show.style_note))
+                                    style_note=show.style_note, wardrobe=worn.get(found.slug, "")))
         except IdentityLockError as e:
             problems.append({"character": slug, "name": entry.get("name"), "reason": str(e)})
         except Exception as e:  # noqa: BLE001 - a cast DB error is never a pass
@@ -627,6 +633,9 @@ class VisionIdentityJudge(IdentityJudge):
         labels = [label for label, _path in sheet_panels(criteria.sheet)]
         text = (f"Character: {criteria.name}" + (f" (version {criteria.version})" if criteria.version else "")
                 + f". Locked description: {criteria.description or 'none'}")
+        if criteria.wardrobe:
+            text += (f"\nIn this shot {criteria.name} wears another outfit than the sheet's: {criteria.wardrobe} "
+                     "Judge the clothes against this outfit, and everything else against the sheet.")
         return await self.service.ask(JudgeCall(
             kind="identity", episode_id=criteria.episode_id,
             subject=f"{(shot_context or {}).get('shot_id') or ''} {criteria.slug}".strip(),

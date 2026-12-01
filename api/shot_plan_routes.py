@@ -52,7 +52,9 @@ def register(app) -> None:
 
 class ShotChange(BaseModel):
     """Only the fields sent change. An empty end or clip prompt removes it (the still prompt is used);
-    an empty cast, props or place removes the pick."""
+    an empty cast, props or place removes the pick. A cast entry may name the outfit its character wears
+    (``{"character", "outfit"}``); the place may be a place of the cast library or of the props library
+    (a new place drops the shot's ``place_version``)."""
     prompt: str | None = Field(None, max_length=PROMPT_MAX)
     end_prompt: str | None = Field(None, max_length=PROMPT_MAX)
     clip_prompt: str | None = Field(None, max_length=PROMPT_MAX)
@@ -124,6 +126,14 @@ def _character_row(character: dict) -> dict:
             "thumb_url": f"/api/cast/images/{image['image_id']}/thumb" if image else None}
 
 
+def _reference_row(reference: dict) -> dict:
+    """A place or an outfit of the cast library to pick: its id, name, kind, the character an outfit is
+    linked to and whether its default version is locked."""
+    version = next((v for v in reference.get("versions") or [] if v["version"] == reference.get("default_version")), {})
+    return {**_character_row(reference), "kind": reference["kind"], "wearer_id": reference.get("wearer_id"),
+            "locked": bool(version.get("locked")), "versions": [v["version"] for v in reference.get("versions") or []]}
+
+
 def _prop_row(item: dict) -> dict:
     photos = prop_store.reference_photos(item)
     return {"prop_id": item["prop_id"], "slug": item["slug"], "kind": item["kind"], "name": item["name"],
@@ -155,7 +165,7 @@ def _picks(item: dict) -> dict:
         props, place = parse_props_request(item.get("props"), item.get("place"), sid)
     except ValueError:
         props, place = None, None
-    return {"cast": cast, "props": props, "place": place}
+    return {"cast": cast, "props": props, "place": place, "place_version": item.get("place_version")}
 
 
 def _without_text(row: dict) -> dict:
@@ -205,6 +215,7 @@ def _plan(episode_id: str, history: list[dict], hide_prompts: bool = False) -> d
 async def _view(episode_id: str, library: tuple[str, str], may_change: bool, prompts_hidden: bool = False) -> dict:
     phase = await _phase(episode_id)
     characters = await cast_api._call(cast_store.list_characters, library)
+    references = await cast_api._call(cast_store.list_references, library)
     items = await cast_api._call(prop_store.list_items, library)
     history = await asyncio.to_thread(shot_plan_edits.list_edits, episode_id)
     plan = await asyncio.to_thread(_plan, episode_id, history, prompts_hidden)
@@ -215,8 +226,10 @@ async def _view(episode_id: str, library: tuple[str, str], may_change: bool, pro
         "may_change": may_change,
         "prompts_hidden": prompts_hidden,
         "can_edit": may_change and phase["state"] in ("open", "g1") and plan["uploaded"],
-        "characters": [_character_row(c) for c in characters],
+        "characters": [{**_character_row(c), "character_id": c["character_id"]} for c in characters],
         "props": [_prop_row(i) for i in items],
+        "places": [_reference_row(r) for r in references if r["kind"] == "place"],
+        "outfits": [_reference_row(r) for r in references if r["kind"] == "outfit"],
         **plan,
         "limits": {"max_cast_per_shot": MAX_CAST_PER_SHOT, "max_props_per_shot": MAX_PROPS_PER_SHOT,
                    "prompt_max": PROMPT_MAX, "note_max": NOTE_MAX},
@@ -284,6 +297,8 @@ def _apply(raw: dict, items: dict, request: ShotPlanRequest) -> list[dict]:
                 new["props"] = prop_slugs or None
             if "place" in sent:
                 new["place"] = place_slug
+                if place_slug != item.get("place"):
+                    item.pop("place_version", None)
         for field, value in new.items():
             old = item.get(field)
             if (old or None) == value:

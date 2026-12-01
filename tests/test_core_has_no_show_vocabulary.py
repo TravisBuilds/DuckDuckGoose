@@ -176,3 +176,35 @@ def test_the_neutral_default_and_the_all_human_fixture_are_species_free():
     assert any(p.endswith("human_satire/show.json") for p in paths)
     found = scan(read_texts(paths))
     assert not found, "\n".join(map(str, found))
+    fixture = json.loads((REPO_ROOT / "tests/fixtures/shows/human_satire/cast.json").read_text(encoding="utf-8"))
+    assert fixture["places"] and fixture["outfits"], "the all-human fixture covers a place and an outfit"
+
+
+def test_the_neutral_place_and_outfit_sheets_carry_no_show_vocabulary():
+    """What a show without its own sheet.place / sheet.outfit gets, and every prompt the engine writes
+    from it for a place and an outfit (main view from words, from a photo, derived; further views)."""
+    from hfvg import cast_sheets
+    from hfvg.show_profile import NEUTRAL_REFERENCE_SHEETS, neutral_profile
+
+    profile = neutral_profile()
+    texts = {}
+    for kind in ("place", "outfit"):
+        sheet = profile.reference_sheet(kind)
+        assert sheet == NEUTRAL_REFERENCE_SHEETS[kind]
+        texts[f"neutral/{kind}/lead"] = sheet.lead
+        views = cast_sheets.reference_views(kind, profile)
+        clause = f"Plain test {kind}: a plain grey box."
+        for view in views:
+            texts[f"neutral/{kind}/{view['id']}"] = f"{view['id']} {view['label']} {view['text']}"
+        for mode in ("text", "upload", "derived"):
+            texts[f"neutral/{kind}/main/{mode}"] = cast_sheets.reference_master_prompt(
+                kind, clause, mode, "", views[0]["text"], sheet.lead, details="a second colour")
+        for view in views[1:]:
+            texts[f"neutral/{kind}/{view['id']}/prompt"] = cast_sheets.reference_view_prompt(kind, clause, "",
+                                                                                           view["text"])
+    assert {"neutral/place/other_time/prompt", "neutral/place/main/upload", "neutral/outfit/back/prompt",
+            "neutral/outfit/main/derived", "neutral/outfit/lead"} <= set(texts) and len(texts) == 20
+    found = scan(texts)
+    assert not found, "\n".join(map(str, found))
+    assert [h.word for h in scan({"neutral/place/planted": "A wide view of the pond where the ducks rest."})] == [
+        "ducks"]

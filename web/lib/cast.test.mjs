@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   BODY_TYPES,
   MAX_CAST_PER_SHOT,
+  REOPENED_TEXT,
   SHEET_STEP_TEXT,
   SMALL_PICTURE_NOTE,
   VERY_SMALL_PICTURE_NOTE,
@@ -35,13 +36,28 @@ import {
   rightsProblem,
   samePicks,
   setCastVersion,
+  sheetAdminBody,
   sheetHasPlaceholders,
+  sheetInUse,
   sheetStep,
   shotCastChanges,
   shotsWithCast,
   toggleCast,
   versionPictures,
   withPictureFields,
+  CHARACTER_SHEET_WORDS,
+  LIBRARY_TABS,
+  PICTURE_LABELS,
+  REFERENCE_TEXT,
+  SHEET_ORDER,
+  addReferenceProblem,
+  fillWords,
+  outfitChoices,
+  referenceAddForm,
+  referencePictureFields,
+  referencesOf,
+  setCastOutfit,
+  sheetWords,
 } from './cast.mjs';
 
 const MB = 1_048_576;
@@ -221,7 +237,55 @@ test('pictures are grouped: uploads with the main one first, look options, the s
   assert.deepEqual(pictures.uploads.map(i => i.image_id), ['ci_b', 'ci_a']);
   assert.deepEqual(pictures.options.map(i => i.image_id), ['ci_master_option']);
   assert.deepEqual(pictures.sheet.map(i => i.role), ['master', 'turnaround_front', 'turnaround_side', 'head_sheet']);
-  assert.deepEqual(versionPictures(undefined), { uploads: [], options: [], sheet: [] });
+  assert.deepEqual(pictures.archived, []);
+  assert.deepEqual(versionPictures(undefined), { uploads: [], options: [], sheet: [], archived: [] });
+});
+
+test('while a locked sheet is reopened, the archived sheet stays the one in use until the relock', () => {
+  const archived = [
+    image('head_sheet', { image_id: 'ci_old_head', status: 'archived' }),
+    image('master', { image_id: 'ci_old_master', status: 'archived' }),
+    image('turnaround_front', { image_id: 'ci_old_front', status: 'archived' }),
+  ];
+  const reopened = {
+    locked: true, sheet_reopen: true, archived_images: archived,
+    images: [image('upload', { image_id: 'ci_up' }), image('master', { image_id: 'ci_new_master' })],
+  };
+  const pictures = versionPictures(reopened);
+  assert.deepEqual(pictures.archived.map(i => i.image_id), ['ci_old_master', 'ci_old_front', 'ci_old_head']);
+  assert.deepEqual(pictures.sheet.map(i => i.image_id), ['ci_new_master']);
+  assert.deepEqual(sheetInUse(reopened).map(i => i.image_id), ['ci_old_master', 'ci_old_front', 'ci_old_head']);
+
+  const relocked = { locked: true, sheet_reopen: false, archived_images: archived, images: reopened.images };
+  assert.deepEqual(versionPictures(relocked).archived, []);
+  assert.deepEqual(sheetInUse(relocked).map(i => i.image_id), ['ci_new_master']);
+  assert.deepEqual(sheetInUse({ images: [image('master')] }).map(i => i.role), ['master']);
+  assert.deepEqual(sheetInUse(undefined), []);
+});
+
+test('a reopened locked sheet goes through the steps again and ends at relock, not approve', () => {
+  const open = (extra) => ({ locked: true, sheet_reopen: true, sheet_jobs: [], ...extra });
+  assert.equal(sheetStep(open({ sheet_stage: 'none' })), 'start');
+  assert.equal(sheetStep(open({ sheet_stage: 'options_ready' })), 'pick');
+  assert.equal(sheetStep(open({ sheet_stage: 'master_picked' })), 'turnaround');
+  assert.equal(sheetStep(open({ sheet_stage: 'turnaround_ready' })), 'relock');
+  assert.equal(sheetStep(open({ sheet_stage: 'master_picked', sheet_jobs: [job('head_sheet', 'running', 'w9')] })), 'working');
+  assert.equal(sheetStep({ locked: true, sheet_reopen: false, sheet_stage: 'turnaround_ready', sheet_jobs: [] }), 'locked');
+  assert.equal(sheetStep({ sheet_reopen: true, sheet_stage: 'turnaround_ready', sheet_jobs: [] }), 'approve');
+  assert.match(SHEET_STEP_TEXT.relock, /admin locks/);
+  assert.match(REOPENED_TEXT, /words stay locked/);
+  assert.match(REOPENED_TEXT, /archived pictures/);
+});
+
+test('the admin sheet actions send the reason, and only a dry-run relock may lock stand-in pictures', () => {
+  const stand_ins = { images: [image('master', { placeholder: true })] };
+  const real = { images: [image('master')] };
+  assert.deepEqual(sheetAdminBody('reopen', '  words revised ', stand_ins, true), { reason: 'words revised' });
+  assert.deepEqual(sheetAdminBody('cancel', 'kept the old one', real, false), { reason: 'kept the old one' });
+  assert.deepEqual(sheetAdminBody('relock', 'approved', stand_ins, true), { reason: 'approved', allow_placeholder: true });
+  assert.deepEqual(sheetAdminBody('relock', 'approved', stand_ins, false), { reason: 'approved', allow_placeholder: false });
+  assert.deepEqual(sheetAdminBody('relock', 'approved', real, true), { reason: 'approved', allow_placeholder: false });
+  assert.deepEqual(sheetAdminBody('reopen', undefined, real, false), { reason: '' });
 });
 
 test('the sheet step follows the version: start, working, pick, turnaround, approve, locked', () => {
@@ -392,4 +456,138 @@ test('the prompt kit gets the edited names and looks; a series character keeps t
   assert.deepEqual(out.characters.C, { name: 'Extra' });
   assert.equal(out.style, 'soft watercolor');
   assert.equal(kit.characters.A.description, 'old text', 'the draft kit itself is not changed');
+});
+
+// ---------------------------------------------------------------------------------- places and outfits
+
+const PLACE_SHEETS = {
+  place: {
+    lead: 'Location design reference.',
+    views: [
+      { id: 'wide', role: 'master', label: 'Wide view', main: true },
+      { id: 'medium', role: 'view_medium', label: 'Medium view', main: false },
+      { id: 'other_time', role: 'view_other_time', label: 'Other time of day', main: false },
+    ],
+  },
+  outfit: { lead: 'Wardrobe reference.', views: [{ id: 'front', role: 'master', label: 'Front', main: true }] },
+};
+
+test('the cast library has a tab for its characters, its places and its outfits', () => {
+  assert.deepEqual(LIBRARY_TABS.map((t) => t.label), ['Characters', 'Places', 'Outfits']);
+  const view = { places: [{ slug: 'harbour' }], outfits: [] };
+  assert.deepEqual(referencesOf(view, 'place'), [{ slug: 'harbour' }]);
+  assert.deepEqual(referencesOf(view, 'outfit'), []);
+  assert.deepEqual(referencesOf({ characters: [] }, 'place'), [], 'a view without references (a Universe) has none');
+});
+
+test('a character sheet keeps its own words; a place or outfit sheet takes its views from the show', () => {
+  assert.equal(sheetWords(undefined, null), CHARACTER_SHEET_WORDS);
+  assert.equal(sheetWords('character', { sheet: { reference_sheets: PLACE_SHEETS } }), CHARACTER_SHEET_WORDS);
+  assert.equal(CHARACTER_SHEET_WORDS.steps, SHEET_STEP_TEXT);
+  assert.equal(CHARACTER_SHEET_WORDS.roles, SHEET_ORDER);
+  assert.equal(CHARACTER_SHEET_WORDS.labels, PICTURE_LABELS);
+  const place = sheetWords('place', { sheet: { reference_sheets: PLACE_SHEETS } });
+  assert.equal(place.title, 'Place sheet');
+  assert.deepEqual(place.roles, ['master', 'view_medium', 'view_other_time']);
+  assert.equal(place.labels.master, 'Wide view');
+  assert.equal(place.labels.master_option, 'Wide view option');
+  assert.equal(place.labels.view_other_time, 'Other time of day');
+  assert.equal(place.steps.turnaround, 'Now make the other views: medium view and other time of day.');
+  assert.match(place.steps.approve, /this place is locked/);
+  assert.equal(fillWords(place.approveQuestion, { name: 'Harbour' }),
+    'Approve and lock Harbour? A locked place cannot be changed; a new version can be made from it.');
+  const outfit = sheetWords('outfit', { sheet: { reference_sheets: PLACE_SHEETS } });
+  assert.deepEqual(outfit.roles, ['master']);
+  assert.equal(outfit.steps.turnaround, 'Now make the other views.');
+  assert.deepEqual(sheetWords('outfit', { sheet: {} }).roles, ['master'], 'no show views: the main view only');
+  for (const words of [place, outfit]) {
+    for (const text of [...Object.values(words.steps), words.approve, words.pick, words.derived]) {
+      assert.doesNotMatch(text, /character|turnaround|face/i, text);
+    }
+  }
+});
+
+test('a place sheet shows its views in the show order, then views the show no longer lists', () => {
+  const roles = ['master', 'view_medium', 'view_other_time'];
+  const version = {
+    images: [image('view_other_time'), image('view_detail'), image('master'), image('view_medium'), image('upload'),
+      image('master_option')],
+  };
+  const pictures = versionPictures(version, roles);
+  assert.deepEqual(pictures.sheet.map((i) => i.role), ['master', 'view_medium', 'view_other_time', 'view_detail']);
+  assert.deepEqual(pictures.options.map((i) => i.role), ['master_option']);
+  assert.deepEqual(pictures.uploads.map((i) => i.role), ['upload']);
+  assert.deepEqual(versionPictures(version).sheet.map((i) => i.role), ['master', 'view_detail', 'view_medium', 'view_other_time'],
+    'the character order knows no views, so they follow its master by name');
+  const reopened = { locked: true, sheet_reopen: { reason: 'r' }, images: [],
+    archived_images: [image('view_medium', { status: 'archived' }), image('master', { status: 'archived' })] };
+  assert.deepEqual(sheetInUse(reopened, roles).map((i) => i.role), ['master', 'view_medium']);
+  const standIns = { images: [image('master'), image('view_medium', { placeholder: true })] };
+  assert.equal(sheetHasPlaceholders(standIns, roles), true);
+  assert.deepEqual(sheetAdminBody('relock', 'ok', standIns, true, roles), { reason: 'ok', allow_placeholder: true });
+});
+
+test('a locked place or outfit reads its description back from its own words', () => {
+  const harbour = { name: 'Harbour', kind: 'place', description: 'edited since the lock' };
+  assert.equal(lockedDescription(harbour, { clause: 'Harbour (the setting): a granite quay; at dusk.', outfit: 'at dusk' }),
+    'a granite quay');
+  assert.equal(lockedDescription(harbour, { clause: 'Harbour (the setting): a granite quay.', outfit: '' }), 'a granite quay');
+  const suit = { name: 'Gala suit', kind: 'outfit', description: 'edited' };
+  assert.equal(lockedDescription(suit, { clause: 'Gala suit (outfit): a navy suit.', outfit: '' }), 'a navy suit');
+  assert.equal(lockedDescription(suit, { clause: 'Gala suit: a navy suit.', outfit: '' }), 'edited');
+});
+
+test('places and outfits are added by those who may change the cast library, while there is room', () => {
+  const limits = { max_references_per_kind: 2 };
+  assert.deepEqual(referenceAddForm({ can_edit: true, places: [], limits }, 'place'), { shown: true, title: 'Add a place' });
+  assert.equal(referenceAddForm({ can_edit: false, places: [], limits }, 'place').shown, false);
+  assert.equal(referenceAddForm({ can_edit: true, outfits: [{}, {}], limits }, 'outfit').shown, false);
+  assert.equal(referenceAddForm({ can_edit: true, outfits: [], limits: {} }, 'outfit').shown, false);
+  assert.equal(addReferenceProblem('place', ' ', null, emptyRights(), 15 * MB), 'Give the place a name.');
+  assert.equal(addReferenceProblem('outfit', 'Coat', null, emptyRights(), 15 * MB), null, 'the photo is optional');
+  const photo = { name: 'a.png', type: 'image/png', size: MB };
+  assert.match(addReferenceProblem('outfit', 'Coat', photo, emptyRights(), 15 * MB), /whose picture this is/);
+  assert.equal(addReferenceProblem('outfit', 'Coat', photo, { rights: 'original', realPerson: false, likenessConsent: false },
+    15 * MB), null);
+  const answers = { rights: 'owned', realPerson: false, likenessConsent: false };
+  assert.deepEqual(referencePictureFields({ name: ' Coat ', description: 'wool', wearer_id: 'ch_1' }, answers), [
+    ['name', 'Coat'], ['description', 'wool'], ['wearer_id', 'ch_1'],
+    ['rights', 'owned'], ['depicts_real_person', 'false'], ['likeness_consent', 'false'],
+  ]);
+  assert.deepEqual(referencePictureFields({ name: 'Quay', description: '', wearer_id: '' }, answers).map(([k]) => k),
+    ['name', 'description', 'rights', 'depicts_real_person', 'likeness_consent']);
+  assert.equal(REFERENCE_TEXT.place.sheet, 'Place sheet');
+  assert.equal(REFERENCE_TEXT.outfit.sheet, 'Outfit sheet');
+});
+
+test('a character may wear the outfits linked to them and those linked to nobody', () => {
+  const outfits = [{ slug: 'coat', wearer_id: null }, { slug: 'suit', wearer_id: 'ch_1' }, { slug: 'gown', wearer_id: 'ch_2' }];
+  assert.deepEqual(outfitChoices(outfits, { character_id: 'ch_1' }).map((o) => o.slug), ['coat', 'suit']);
+  assert.deepEqual(outfitChoices(outfits, { character_id: 'ch_3' }).map((o) => o.slug), ['coat']);
+  assert.deepEqual(outfitChoices(undefined, { character_id: 'ch_1' }), []);
+});
+
+test('a shot cast pick keeps the outfit its character wears, so saving the shots never drops it', () => {
+  const picks = castPicks(['pip', { character: 'wren', version: 2, outfit: 'coat', outfit_version: 3 },
+    { character: 'moss', outfit: 'suit' }]);
+  assert.deepEqual(picks, [
+    { character: 'pip', version: null },
+    { character: 'wren', version: 2, outfit: 'coat', outfit_version: 3 },
+    { character: 'moss', version: null, outfit: 'suit' },
+  ]);
+  assert.deepEqual(castEntries(picks), [
+    'pip', { character: 'wren', version: 2, outfit: 'coat', outfit_version: 3 }, { character: 'moss', outfit: 'suit' },
+  ]);
+  assert.deepEqual(castEntries(setCastOutfit(picks, 'pip', 'coat')),
+    [{ character: 'pip', outfit: 'coat' }, picks[1], { character: 'moss', outfit: 'suit' }]);
+  assert.deepEqual(castEntries(setCastOutfit(picks, 'wren', null))[1], { character: 'wren', version: 2 },
+    'clearing the outfit drops its version and keeps the character version');
+  assert.deepEqual(castEntries(setCastOutfit(picks, 'moss', '')).slice(2), ['moss']);
+  assert.equal(samePicks(picks, setCastOutfit(picks, 'moss', 'coat')), false);
+  const shots = [{ shot_id: 'S01', cast: picks, allow_text: null }];
+  assert.equal(shotCastChanges(shots, {}, {}), null);
+  assert.equal(shotCastChanges(shots, { S01: castPicks(castEntries(picks)) }, {}), null, 'a round trip changes nothing');
+  assert.deepEqual(shotCastChanges(shots, { S01: toggleCast(picks, 'pip') }, {}).shots.S01,
+    [{ character: 'wren', version: 2, outfit: 'coat', outfit_version: 3 }, { character: 'moss', outfit: 'suit' }],
+    'removing another character keeps the outfits of the rest');
 });
