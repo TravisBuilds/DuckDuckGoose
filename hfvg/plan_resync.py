@@ -13,25 +13,36 @@ and place may change, with the refs and shot_meta keys they plan to; the rest st
 With ``cast_revisions`` a G2 resync also takes a revised cast lock (hfvg.cast_store
 revise_locked_version): a shot_meta whose only change is the words (clause) of locked cast entries,
 the same characters, versions and names, so the refs and the plan approved at G1 stay as they were.
+
+With ``sheet_ref_revisions`` it also takes new sheet pictures of a locked look (an admin's
+reopen-sheets and relock-sheets, hfvg.cast_store): ref keys whose only change is the cast-library
+keys (``cast:img:`` / ``cast:comp:``) after the same refs.json refs, with their files on disk. The
+characters, versions, model, duration and trim stay as approved at G1.
 """
 from __future__ import annotations
 
-from hfvg.cast_prompt import is_cast_key
+from hfvg.cast_prompt import CAST_KEY_PREFIX, is_cast_key
 
 TEXT_FIELDS = ("prompt", "end_prompt", "clip_prompt", "qc_fail_if")
 CLIP_FIELDS = ("clip_prompt", "qc_fail_if")  # what a parked still child's clip phase picks up
 FIXED_FIELDS = ("shot_meta", "ref_keys", "trim")
 FIXED_PARAMS = ("model", "duration", "end_frame", "aspect_ratio", "resolution")
+SHEET_REF_FIELDS = ("ref_keys", "refs", "missing_refs")
+SHEET_REF_PREFIXES = (f"{CAST_KEY_PREFIX}img:", f"{CAST_KEY_PREFIX}comp:")
 # G1 re-plan: what picking a shot's cast, props and place changes (hfvg.cast_plan.plan_cast)
 PICK_META_KEYS = ("cast", "props", "text_policy")
 REPLAN_FIELDS = TEXT_FIELDS + ("shot_meta", "ref_keys", "refs", "missing_refs")
 REPLAN_FIXED_FIELDS = ("trim", "tags", "pre_approved_still")
 
 
-def plan_resync(current_shots: list[dict], new_shots: list[dict], *, cast_revisions: bool = False) -> dict:
+def plan_resync(current_shots: list[dict], new_shots: list[dict], *, cast_revisions: bool = False,
+                sheet_ref_revisions: bool = False) -> dict:
     """{"changes": {shot_id: {field: new value}}, "problems": [...]} (problems = refuse the resync).
     With cast_revisions, a shot_meta change that only rewords locked cast entries is a change too,
-    listed in "cast_revisions": {shot_id: [{character, version, name, before, after}]}."""
+    listed in "cast_revisions": {shot_id: [{character, version, name, before, after}]}. With
+    sheet_ref_revisions, a ref keys change that only swaps cast-library refs (sheet_ref_change) is a
+    change of ref_keys, refs and missing_refs, listed in "sheet_ref_revisions": {shot_id: {removed,
+    added}}."""
     cur = {s["shot_id"]: s for s in current_shots or []}
     new = {s["shot_id"]: s for s in new_shots or []}
     problems: list[str] = []
@@ -41,12 +52,20 @@ def plan_resync(current_shots: list[dict], new_shots: list[dict], *, cast_revisi
                         f"{', '.join(removed) or '-'}); that needs a new G1 plan")
     changes: dict[str, dict] = {}
     revised: dict[str, list[dict]] = {}
+    swapped: dict[str, dict] = {}
     for sid in sorted(set(cur) & set(new)):
         c, n = cur[sid], new[sid]
         reworded = (cast_clause_revisions(c.get("shot_meta"), n.get("shot_meta"))
                     if cast_revisions and c.get("shot_meta") != n.get("shot_meta") else None)
+        refs_moved = (sheet_ref_change(c, n)
+                      if sheet_ref_revisions and c.get("ref_keys") != n.get("ref_keys") else None)
+        if refs_moved and refs_moved["missing"]:
+            problems.append(f"{sid}: the new cast refs are not on disk yet ({', '.join(refs_moved['missing'])}); "
+                            "resync again")
         for f in FIXED_FIELDS:
             if f == "shot_meta" and reworded:
+                continue
+            if f == "ref_keys" and refs_moved:
                 continue
             if c.get(f) != n.get(f):
                 problems.append(f"{sid}: {f} changed (structural; needs a new G1 plan)")
@@ -58,6 +77,9 @@ def plan_resync(current_shots: list[dict], new_shots: list[dict], *, cast_revisi
         if reworded:
             ch["shot_meta"] = n.get("shot_meta")
             revised[sid] = reworded
+        if refs_moved:
+            ch.update({f: list(n.get(f) or []) for f in SHEET_REF_FIELDS})
+            swapped[sid] = {"removed": refs_moved["removed"], "added": refs_moved["added"]}
         if "prompt" in ch and not str(ch["prompt"] or "").strip():
             problems.append(f"{sid}: new prompt is empty")
         if ch:
@@ -65,7 +87,32 @@ def plan_resync(current_shots: list[dict], new_shots: list[dict], *, cast_revisi
     out = {"changes": changes, "problems": problems}
     if cast_revisions:
         out["cast_revisions"] = revised
+    if sheet_ref_revisions:
+        out["sheet_ref_revisions"] = swapped
     return out
+
+
+def sheet_ref_change(current: dict, new: dict) -> dict | None:
+    """{"removed", "added", "missing"} cast-library ref keys of a shot from current to new, when the
+    cast-library keys (``cast:img:`` / ``cast:comp:``) are the only refs that changed: the same
+    refs.json keys, resolving to the same refs and the same missing ones. None when anything else
+    differs (a refs.json ref, another kind of key) or nothing does. ``missing``: new cast keys whose
+    file is not on disk."""
+    cur_keys, new_keys = list(current.get("ref_keys") or []), list(new.get("ref_keys") or [])
+    cur_own, new_own = [k for k in cur_keys if not is_cast_key(k)], [k for k in new_keys if not is_cast_key(k)]
+    cur_cast, new_cast = [k for k in cur_keys if is_cast_key(k)], [k for k in new_keys if is_cast_key(k)]
+    if cur_own != new_own or cur_cast == new_cast:
+        return None
+    if not all(k.startswith(SHEET_REF_PREFIXES) for k in cur_cast + new_cast):
+        return None
+    cur_missing = [k for k in current.get("missing_refs") or [] if not is_cast_key(k)]
+    if cur_missing != [k for k in new.get("missing_refs") or [] if not is_cast_key(k)]:
+        return None
+    own_refs = len(cur_own) - len(cur_missing)  # refs.json refs come first (hfvg.shot_data.resolve_refs)
+    if list(current.get("refs") or [])[:own_refs] != list(new.get("refs") or [])[:own_refs]:
+        return None
+    return {"removed": [k for k in cur_cast if k not in new_cast], "added": [k for k in new_cast if k not in cur_cast],
+            "missing": [k for k in new.get("missing_refs") or [] if is_cast_key(k)]}
 
 
 def cast_clause_revisions(current_meta: dict | None, new_meta: dict | None) -> list[dict] | None:
