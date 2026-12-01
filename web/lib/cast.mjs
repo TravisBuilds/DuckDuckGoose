@@ -205,14 +205,26 @@ export function bodyNote(character, choices = BODY_TYPES) {
   return pose ? `${body} Pose in the character sheet: ${pose}` : body;
 }
 
-/** A version's pictures: the creator's uploads (main one first), the look options, and the sheet. */
+/**
+ * A version's pictures: the creator's uploads (main one first), the look options, the sheet, and
+ * while an admin has a locked look's sheet pictures reopened, the archived sheet its lock still
+ * covers (api/cast_routes.py archived_images; shots use it until the new sheet is locked).
+ */
 export function versionPictures(version) {
   const images = (version?.images ?? []).filter(i => i.status === 'active');
+  const archived = version?.sheet_reopen ? version.archived_images ?? [] : [];
   return {
     uploads: images.filter(i => i.role === 'upload').sort((a, b) => Number(b.is_primary) - Number(a.is_primary)),
     options: images.filter(i => i.role === 'master_option'),
     sheet: SHEET_ORDER.map(role => images.find(i => i.role === role)).filter(Boolean),
+    archived: SHEET_ORDER.map(role => archived.find(i => i.role === role)).filter(Boolean),
   };
+}
+
+/** The sheet shots use for a version: the archived one while a locked look's sheet is reopened. */
+export function sheetInUse(version) {
+  const pictures = versionPictures(version);
+  return version?.locked && version?.sheet_reopen ? pictures.archived : pictures.sheet;
 }
 
 export function activeJobs(version) {
@@ -249,16 +261,18 @@ export function requestProblems(version) {
 /**
  * Where the version's character sheet is and what the creator does next:
  *   start -> (options made) pick -> (main look picked) turnaround -> (turnaround made) approve -> locked.
- * "working" while pictures are being made.
+ * "working" while pictures are being made. A locked look whose sheet pictures an admin reopened goes
+ * through the same steps again and ends at "relock" (an admin locks the new sheet) instead of "approve".
  */
 export function sheetStep(version) {
   if (!version) return 'start';
-  if (version.locked) return 'locked';
+  const reopened = Boolean(version.locked && version.sheet_reopen);
+  if (version.locked && !reopened) return 'locked';
   if (activeJobs(version).length) return 'working';
   switch (version.sheet_stage) {
     case 'options_ready': return 'pick';
     case 'master_picked': return 'turnaround';
-    case 'turnaround_ready': return 'approve';
+    case 'turnaround_ready': return reopened ? 'relock' : 'approve';
     default: return 'start';
   }
 }
@@ -269,8 +283,13 @@ export const SHEET_STEP_TEXT = {
   pick: 'Pick the look that fits best. The rest of the sheet is made from it.',
   turnaround: 'Now make the turnaround: front, three-quarter, side and back, plus head close-ups.',
   approve: 'Check the sheet. When you approve it, this look is locked and used for every shot with this character.',
+  relock: 'Check the new sheet. When an admin locks it, it replaces the archived pictures in every shot made from then on.',
   locked: 'Locked. These pictures keep this character looking the same in every shot.',
 };
+
+/** What a locked look whose sheet pictures are being replaced says above its sheet steps. */
+export const REOPENED_TEXT = 'New sheet pictures are being made for this locked look. Its words stay locked, and '
+  + 'shots keep using the archived pictures until an admin locks the new sheet.';
 
 /** Look options asked for from the description (2-4) or from a picture (1-4); defaults 3 and 2. */
 export function optionCounts(fromPicture) {
@@ -295,6 +314,15 @@ export function estimateWhat(estimate) {
 /** The sheet still needs placeholder approval (dry-run stand-ins) to be locked. */
 export function sheetHasPlaceholders(version) {
   return versionPictures(version).sheet.some(i => i.placeholder);
+}
+
+/**
+ * The body of an admin's reopen-sheets, relock-sheets or cancel-reopen-sheets (api/cast_routes.py):
+ * the reason, and for a relock in preview mode whether stand-in pictures may be locked.
+ */
+export function sheetAdminBody(action, reason, version, dryRun) {
+  const body = { reason: String(reason ?? '').trim() };
+  return action === 'relock' ? { ...body, allow_placeholder: Boolean(dryRun) && sheetHasPlaceholders(version) } : body;
 }
 
 /**
