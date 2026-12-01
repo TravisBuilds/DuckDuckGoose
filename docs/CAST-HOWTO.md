@@ -63,10 +63,19 @@ character uses those pictures.
    with it.
 
 **Admins only:** the words of a locked look (its description and outfit) can still be changed, also
-during a run, with **Change the locked words** under the look. Give the reason. The pictures stay.
-In a video already at the scene pictures step, re-sync its plans next: new pictures then use the new
-words, and each picture already made with the old words is marked **Made before the look changed**
-until you approve it or make it again.
+during a run, with **Change the locked words** under the look. Give the reason. This changes only the
+words, not the sheet pictures. In a video already at the scene pictures step, re-sync its plans next:
+new pictures then use the new words, and each picture already made with the old words is marked
+**Made before the look changed** until you approve it or make it again.
+
+**Admins only: replace the sheet pictures of a locked look.** When the pictures must change too, use
+**Replace the sheet pictures** under the look and give the reason. The words stay locked. The old
+pictures are archived, never deleted, and every shot keeps using them until the new sheet is locked.
+Make the new sheet with the usual steps (check the price, make the options, pick, make the
+turnaround), then press **Lock the new sheet** with a reason. Changed your mind before anything new
+was made? **Put the archived pictures back**. In a video already at the scene pictures step, re-sync
+its plans after the new sheet is locked: its next scene pictures then use the new sheet. Pictures
+already made stay as they are.
 
 Paid sheets need the video in live mode (**Enable Live Mode** on the video's page). Before each
 picture, the studio checks the price, your balance and this video's budget again. If one of them
