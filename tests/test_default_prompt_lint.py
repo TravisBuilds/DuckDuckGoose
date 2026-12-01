@@ -84,22 +84,27 @@ def test_freeform_draft_kit_and_shots_pass_the_default_profile_with_zero_hits(ep
     assert "lint" not in FREEFORM_KIT and len(FREEFORM_PLANS) == 17
     assert {p["shot_meta"]["count"] for p in FREEFORM_PLANS.values()} == {1}
 
-    summary = lint_summary("ep98x", FREEFORM_PLANS)
-    assert summary["kit_error"] is None and summary["profile"] == "default"
-    assert summary["shots"] == {} and summary["problem_count"] == 0 and summary["ok"] is True
-    assert "no 'lint' section" in summary["notice"] and "default lint profile" in summary["notice"]
+    # Without a show profile the neutral default applies; pinned to the legacy adapter, its default profile.
+    for case, expected in (("neutral", neutral_lint_kit()), ("pinned", default_lint_kit())):
+        if case == "pinned":
+            _pin("ep98x")
+        summary = lint_summary("ep98x", FREEFORM_PLANS)
+        assert summary["kit_error"] is None and summary["profile"] == "default", (case, summary["kit_error"])
+        assert summary["shots"] == {} and summary["problem_count"] == 0 and summary["ok"] is True, case
+        assert "no 'lint' section" in summary["notice"] and "default lint profile" in summary["notice"]
 
-    for sid, plan in FREEFORM_PLANS.items():
-        for kind in ("still", "clip"):
-            err = _gate("ep98x", plan, kind)
-            assert err is None, f"{sid} {kind}: {err}"
+        for sid, plan in FREEFORM_PLANS.items():
+            for kind in ("still", "clip"):
+                err = _gate("ep98x", plan, kind)
+                assert err is None, f"{case} {sid} {kind}: {err}"
 
-    # The kit's own text (style, characters, sets) is composed into canary prompts: clean too.
-    kit = load_lint_kit("ep98x")
-    text = " ".join([FREEFORM_KIT["style"], *(c["description"] for c in FREEFORM_KIT["characters"].values()),
-                     *FREEFORM_KIT["sets"].values()])
-    meta = lint_meta(characters=sorted(FREEFORM_KIT["characters"]))
-    assert lint_violations(text, meta, kit) == [] and clip_lint_violations(text, meta, kit) == []
+        # The kit's own text (style, characters, sets) is composed into canary prompts: clean too.
+        kit = load_lint_kit("ep98x")
+        assert kit == expected, case
+        text = " ".join([FREEFORM_KIT["style"], *(c["description"] for c in FREEFORM_KIT["characters"].values()),
+                         *FREEFORM_KIT["sets"].values()])
+        meta = lint_meta(characters=sorted(FREEFORM_KIT["characters"]))
+        assert lint_violations(text, meta, kit) == [] and clip_lint_violations(text, meta, kit) == []
 
 
 def test_the_same_shots_fail_every_shot_under_a_series_kit(episodes):
