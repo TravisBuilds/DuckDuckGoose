@@ -6,6 +6,7 @@ import {
   BODY_TYPES,
   PICTURE_ACCEPT,
   PICTURE_LABELS,
+  REOPENED_TEXT,
   SHEET_STEP_TEXT,
   addForm,
   addWithPhotoProblem,
@@ -26,7 +27,9 @@ import {
   rightsFields,
   rightsProblem,
   setCastVersion,
+  sheetAdminBody,
   sheetHasPlaceholders,
+  sheetInUse,
   sheetStep,
   shotCastChanges,
   toggleCast,
@@ -222,6 +225,9 @@ function SheetSection({ apiBase, view, character, version, busy, act, note }: {
   const here = `${character.slug}:sheet`;
   const step = sheetStep(version);
   const pictures = versionPictures(version);
+  const reopened = Boolean(version.locked && version.sheet_reopen);
+  const admin = Boolean(view.can_revise_locks);
+  const [relockReason, setRelockReason] = useState('');
   const hasUpload = pictures.uploads.length > 0;
   const derived = !!version.derived_from_version;
   // null = follow the pictures: from the main picture once there is one, else from the description
@@ -297,6 +303,16 @@ function SheetSection({ apiBase, view, character, version, busy, act, note }: {
     );
   };
 
+  const relock = async () => {
+    if (!window.confirm(`Lock this new sheet of ${character.name}? It replaces the archived pictures in every shot made from now on.`)) return;
+    const done = await act(
+      () => postJson(`${base}/relock-sheets`, sheetAdminBody('relock', relockReason, version, view.sheet.dry_run)),
+      `${character.name}'s new sheet is locked. A running episode uses it after you resync its plans at G2.`,
+      here,
+    );
+    if (done !== null) setRelockReason('');
+  };
+
   const estimateBox = (label: string) => (
     <div className="mt-2">
       {estimateIssue && <p className="text-sm text-red-700" role="alert">{estimateIssue}</p>}
@@ -313,7 +329,19 @@ function SheetSection({ apiBase, view, character, version, busy, act, note }: {
     <div className="mt-4 border-t border-gray-200 pt-3" data-testid={`cast-sheet-${character.slug}`}
       data-step={step}>
       <h4 className="text-sm font-semibold">Character sheet</h4>
+      {reopened && (
+        <p className="mb-2 rounded bg-amber-50 p-2 text-sm text-amber-900" data-testid={`cast-reopened-${character.slug}`}>
+          {REOPENED_TEXT}
+        </p>
+      )}
       <p className="text-sm text-gray-600 mb-2">{SHEET_STEP_TEXT[step]}</p>
+
+      {reopened && pictures.archived.length > 0 && (
+        <div className="mb-3" data-testid={`cast-archived-${character.slug}`}>
+          <p className="text-xs font-semibold mb-1">Archived sheet (still used by shots)</p>
+          <SheetGrid images={pictures.archived} />
+        </div>
+      )}
 
       {problems.length > 0 && (
         <div className="mb-2 p-2 rounded bg-red-50 text-sm text-red-800">
@@ -343,7 +371,9 @@ function SheetSection({ apiBase, view, character, version, busy, act, note }: {
 
       {pictures.sheet.length > 0 && (
         <div className="mb-3">
-          <p className="text-xs font-semibold mb-1">{version.locked ? 'Locked sheet' : 'Sheet so far'}</p>
+          <p className="text-xs font-semibold mb-1">
+            {reopened ? 'New sheet so far' : version.locked ? 'Locked sheet' : 'Sheet so far'}
+          </p>
           <SheetGrid images={pictures.sheet} />
         </div>
       )}
@@ -420,7 +450,31 @@ function SheetSection({ apiBase, view, character, version, busy, act, note }: {
         </div>
       )}
 
-      {canEdit && (step === 'turnaround' || step === 'approve') && (
+      {step === 'relock' && (
+        <div className="space-y-2" data-testid={`cast-relock-${character.slug}`}>
+          {admin ? (
+            <>
+              <input value={relockReason} onChange={(e) => setRelockReason(e.target.value)} maxLength={300}
+                placeholder="Why, e.g. new sheet approved by the director" aria-label="Why the new sheet is locked"
+                className={field} data-testid={`cast-relock-reason-${character.slug}`} />
+              <button type="button" disabled={busy || !relockReason.trim()} onClick={relock}
+                className={`${btn} bg-green-700 text-white`} data-testid={`cast-relock-button-${character.slug}`}>
+                Lock the new sheet
+              </button>
+            </>
+          ) : (
+            <p className="text-sm text-gray-700">An admin locks the new sheet.</p>
+          )}
+          {canEdit && (
+            <ConfirmButton disabled={busy} className={plainBtn} confirmLabel="Clear it"
+              question="Clear the new turnaround and make it again from the same main look?" onConfirm={() => reject('turnaround')}>
+              Redo the turnaround
+            </ConfirmButton>
+          )}
+        </div>
+      )}
+
+      {canEdit && (step === 'turnaround' || step === 'approve' || step === 'relock') && (
         <div className="mt-2">
           <ConfirmButton disabled={busy} className={plainBtn} confirmLabel="Start over"
             question="Clear the whole sheet (options, main look and turnaround) and start over?" onConfirm={() => reject('all')}>
@@ -539,6 +593,74 @@ function ReviseLock({ apiBase, character, version, busy, act, note }: {
   );
 }
 
+/**
+ * An admin's replacement of a locked look's sheet pictures on the same version (api/cast_routes.py
+ * reopen-sheets): the pictures are archived, never deleted, and stay in every shot until the new sheet
+ * is made through the normal steps and an admin locks it (relock-sheets, in the sheet section). While
+ * nothing new was made, the archived pictures can be put back (cancel-reopen-sheets).
+ */
+function ReplaceSheet({ apiBase, character, version, busy, act, note }: {
+  apiBase: string; character: CastCharacter; version: CastVersion; busy: boolean; act: Act; note: CastNote | null;
+}) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState('');
+  const reopened = Boolean(version.sheet_reopen);
+  const base = `${apiBase}/cast/${character.character_id}/versions/${version.version}`;
+  const send = async (action: 'reopen' | 'cancel') => {
+    const done = await act(
+      () => postJson(`${base}/${action === 'reopen' ? 'reopen-sheets' : 'cancel-reopen-sheets'}`,
+        sheetAdminBody(action, reason, version, false)),
+      action === 'reopen'
+        ? 'Sheet pictures reopened. Make the new sheet below; shots keep the archived pictures until you lock it.'
+        : 'The archived sheet pictures are back in force.',
+      `${character.slug}:replace`,
+    );
+    if (done !== null) {
+      setOpen(false);
+      setReason('');
+    }
+  };
+  return (
+    <div className="mt-3" data-testid={`cast-replace-sheet-${character.slug}`}>
+      {reopened && (
+        <p className="text-[12px] text-ink-soft">
+          Sheet pictures reopened by {version.sheet_reopen_by ?? 'an admin'}
+          {version.sheet_reopen_at ? ` on ${version.sheet_reopen_at.slice(0, 10)}` : ''}.
+        </p>
+      )}
+      {open ? (
+        <div className="mt-2 space-y-2 rounded-lg bg-gray-50 p-3">
+          <p className="text-sm font-semibold">
+            {reopened ? 'Put the archived pictures back (admins only)' : 'Replace the sheet pictures (admins only)'}
+          </p>
+          <p className="text-xs text-gray-600">
+            {reopened
+              ? 'Only while no new sheet picture has been made. The look stays locked as it was.'
+              : 'The words stay locked. The current pictures are archived, never deleted, and every shot keeps '
+                + 'using them until the new sheet is made and locked.'}
+          </p>
+          <input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={300}
+            placeholder="Why, e.g. the locked words were revised" aria-label="Why the sheet pictures change"
+            className={field} data-testid={`cast-replace-reason-${character.slug}`} />
+          <div className="flex gap-2">
+            <button type="button" onClick={() => send(reopened ? 'cancel' : 'reopen')} disabled={busy || !reason.trim()}
+              className={darkBtn} data-testid={`cast-replace-confirm-${character.slug}`}>
+              {reopened ? 'Put the archived pictures back' : 'Replace the sheet pictures'}
+            </button>
+            <button type="button" onClick={() => setOpen(false)} disabled={busy} className={plainBtn}>Cancel</button>
+          </div>
+        </div>
+      ) : (
+        <button type="button" onClick={() => setOpen(true)} disabled={busy} className={`${plainBtn} mt-1`}
+          data-testid={`cast-replace-open-${character.slug}`}>
+          {reopened ? 'Put the archived pictures back' : 'Replace the sheet pictures'}
+        </button>
+      )}
+      <CastMessage note={note} />
+    </div>
+  );
+}
+
 function cardText(character: CastCharacter) {
   return {
     name: character.name, role: character.role, description: character.description,
@@ -588,13 +710,14 @@ function CharacterCard({ apiBase, view, character, colour, index, busy, act, not
   const uploadShown = canEdit && !version.locked && pictures.uploads.length < view.limits.max_uploads_per_version;
   const outfitShown = canEdit && version.locked && !universe;
   const reviseShown = Boolean(view.can_revise_locks) && version.locked && !universe;
+  const replaceShown = reviseShown;
   // A result shows by the part of the card it came from while that part is on screen, else at the card's foot.
   const spot = note?.where.startsWith(`${here}:`) ? note.where.slice(here.length + 1) : null;
   const inPlace = (spot === 'upload' && uploadShown) || spot === 'sheet' || (spot === 'outfit' && outfitShown)
-    || (spot === 'revise' && reviseShown);
+    || (spot === 'revise' && reviseShown) || (spot === 'replace' && replaceShown);
   const noteFor = (part: string) => (inPlace && spot === part ? note : null);
   const cardNote = note && (note.where === here || (spot !== null && !inPlace)) ? note : null;
-  const face = pictures.uploads.find((image) => image.is_primary) ?? pictures.uploads[0] ?? pictures.sheet[0] ?? null;
+  const face = pictures.uploads.find((image) => image.is_primary) ?? pictures.uploads[0] ?? sheetInUse(version)[0] ?? null;
   return (
     <PlayfulCharacterCard testId={`cast-character-${character.slug}`} colour={colour} name={character.name}
       picture={face ? { src: `${API_URL}${face.thumb_url}`, alt: '' } : null}
@@ -608,7 +731,7 @@ function CharacterCard({ apiBase, view, character, colour, index, busy, act, not
       <div className="mt-2 flex flex-wrap items-center gap-2">
         {badge ? badge(character, version) : version.locked ? (
           <span className="pf-chip pf-chip-lock" data-testid={`cast-locked-${character.slug}`}>
-            Look locked
+            {version.sheet_reopen ? 'Look locked · new sheet being made' : 'Look locked'}
           </span>
         ) : (
           <span className="pf-chip pf-chip-open">
@@ -714,6 +837,11 @@ function CharacterCard({ apiBase, view, character, colour, index, busy, act, not
       {reviseShown && (
         <ReviseLock key={`${character.character_id}-${version.version}-revise`} apiBase={apiBase} character={character}
           version={version} busy={busy} act={act} note={noteFor('revise')} />
+      )}
+
+      {replaceShown && (
+        <ReplaceSheet key={`${character.character_id}-${version.version}-replace`} apiBase={apiBase}
+          character={character} version={version} busy={busy} act={act} note={noteFor('replace')} />
       )}
 
       {canEdit && !editing && (
@@ -1039,7 +1167,7 @@ interface CastPanelProps {
 function UniverseLook({ character, version, lockEpisode, canEdit }: {
   character: CastCharacter; version: CastVersion; lockEpisode: string | null; canEdit: boolean;
 }) {
-  const sheet = versionPictures(version).sheet;
+  const sheet = sheetInUse(version);
   return (
     <div className="mt-4 border-t border-gray-200 pt-3" data-testid={`cast-sheet-${character.slug}`}>
       <h4 className="text-sm font-semibold">Character sheet</h4>

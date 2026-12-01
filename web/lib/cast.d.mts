@@ -52,6 +52,13 @@ export interface CastVersion {
   sheet_jobs: SheetJob[];
   /** An admin's rewrites of the locked words, oldest first (api/cast_routes.py revise-lock). */
   lock_revisions?: LockRevision[];
+  /** An admin reopened the sheet pictures of this locked look (api/cast_routes.py reopen-sheets). */
+  sheet_reopen?: boolean;
+  sheet_reopen_at?: string | null;
+  sheet_reopen_by?: string | null;
+  sheet_reopen_images?: string[];
+  /** While reopened: the archived sheet the lock still covers and shots still use. */
+  archived_images?: CastImage[];
 }
 
 export interface LockRevision {
@@ -148,7 +155,7 @@ export interface CastView {
     max_cast_per_shot: number;
   };
   can_edit: boolean;
-  /** Admins may rewrite the words of a locked look, also during a run. */
+  /** Admins may rewrite the words of a locked look and replace its sheet pictures, also during a run. */
   can_revise_locks?: boolean;
 }
 
@@ -187,7 +194,7 @@ export interface ImportedCharacter {
   status: 'created' | 'existing';
 }
 
-export type SheetStep = 'start' | 'working' | 'pick' | 'turnaround' | 'approve' | 'locked';
+export type SheetStep = 'start' | 'working' | 'pick' | 'turnaround' | 'approve' | 'relock' | 'locked';
 
 export declare const PICTURE_TYPES: string[];
 export declare const PICTURE_ACCEPT: string;
@@ -195,6 +202,7 @@ export declare const MAX_CAST_PER_SHOT: number;
 export declare const PICTURE_LABELS: Record<string, string>;
 export declare const SHEET_ORDER: string[];
 export declare const SHEET_STEP_TEXT: Record<SheetStep, string>;
+export declare const REOPENED_TEXT: string;
 
 export declare function pictureProblem(
   file: { name?: string; type?: string; size?: number } | null | undefined,
@@ -257,7 +265,9 @@ export declare function versionPictures(version: CastVersion | null | undefined)
   uploads: CastImage[];
   options: CastImage[];
   sheet: CastImage[];
+  archived: CastImage[];
 };
+export declare function sheetInUse(version: CastVersion | null | undefined): CastImage[];
 export declare function activeJobs(version: CastVersion | null | undefined): SheetJob[];
 export declare function anyActiveJobs(characters: CastCharacter[] | null | undefined): boolean;
 export declare function latestRequest(version: CastVersion | null | undefined): SheetJob[];
@@ -269,6 +279,12 @@ export declare function defaultOptionCount(fromPicture: boolean): number;
 export declare function estimateText(estimate: Pick<SheetEstimate, 'count' | 'dry_run' | 'total_usd_micros'>): string;
 export declare function estimateWhat(estimate: Pick<SheetEstimate, 'count'>): string;
 export declare function sheetHasPlaceholders(version: CastVersion | null | undefined): boolean;
+export declare function sheetAdminBody(
+  action: 'reopen' | 'relock' | 'cancel',
+  reason: string,
+  version: CastVersion | null | undefined,
+  dryRun: boolean,
+): { reason: string; allow_placeholder?: boolean };
 export declare function lockedDescription(
   character: Pick<CastCharacter, 'name' | 'description'>,
   version: Pick<CastVersion, 'clause' | 'outfit'>,
