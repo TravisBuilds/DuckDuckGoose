@@ -447,7 +447,12 @@ def headcount(root: Path, mp: pytest.MonkeyPatch) -> dict:
         legacy_row_answer,
     )
     from hfvg.qc.g2_headcount import headcount_row, reviewer_answer
-    from hfvg.qc.headcount import FakeCastCounter, check_headcount, register_flag_figures, shot_roster
+    from hfvg.qc.headcount import (
+        FakeCastCounter,
+        check_headcount,
+        register_flag_figures,
+        shot_roster,
+    )
 
     flags = register_flag_figures(_series())
 
@@ -587,8 +592,8 @@ def _request(call, files: dict[str, Path], model: str = "gpt-4.1-mini") -> dict:
 
 
 def judge_prompts(root: Path, mp: pytest.MonkeyPatch) -> dict:
-    from hfvg.qc import identity, still_review, vision_constraints, vision_counter
     from hfvg.compat.host_identity import DUCK_HOST_PROFILE, DuckIdentityGate
+    from hfvg.qc import identity, still_review, vision_constraints, vision_counter
     from hfvg.qc.headcount import register_flag_figures, shot_roster
     from hfvg.qc.identity import (
         GENERIC_PROFILE,

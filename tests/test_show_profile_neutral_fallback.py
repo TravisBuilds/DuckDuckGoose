@@ -310,15 +310,15 @@ async def test_the_worker_pins_the_started_episodes_before_it_connects(monkeypat
 
     from hfvg import worker
 
-    class Connected(Exception):
+    class ConnectReachedError(Exception):
         pass
 
     async def connect(*args, **kwargs):
-        raise Connected
+        raise ConnectReachedError
 
     await _started("ep97w", os.environ["DATABASE_PATH"])
     monkeypatch.setattr(worker.Client, "connect", connect)
-    with pytest.raises(Connected):
+    with pytest.raises(ConnectReachedError):
         await worker.main()
     pin = episode_pin("ep97w")
     assert pin is not None and pin["pinned_by"] == f"migration {SHOW_PROFILE_PINS_MIGRATION}"

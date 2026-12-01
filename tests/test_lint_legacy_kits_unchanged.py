@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from hfvg.compat import legacy_show
 from hfvg.prompt_lint import (
     LintKit,
     PromptLintError,
@@ -22,7 +23,6 @@ from hfvg.prompt_lint import (
     lint_report,
     lint_violations,
 )
-from hfvg.compat import legacy_show
 from hfvg.shot_data import parse_shots
 from hfvg.show_profile import write_pin
 from tests.lint_helpers import SYNTHETIC_LINT_KIT

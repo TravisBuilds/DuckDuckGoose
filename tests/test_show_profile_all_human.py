@@ -18,7 +18,13 @@ import pytest
 from PIL import Image
 
 from hfvg import show_profile
-from hfvg.show_profile import PIN_FILE, ShowProfileError, evaluate_when, resolve_show_profile, write_pin
+from hfvg.show_profile import (
+    PIN_FILE,
+    ShowProfileError,
+    evaluate_when,
+    resolve_show_profile,
+    write_pin,
+)
 from tests.test_retry_prompt_preflight import client  # noqa: F401  (fixture)
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "shows" / "human_satire"
