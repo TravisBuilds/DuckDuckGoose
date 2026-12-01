@@ -38,7 +38,8 @@ router = APIRouter()
 
 IMAGE_ID_RE = re.compile(r"^ci_[0-9a-f]{12}$")
 UPLOAD_PATH_RE = re.compile(
-    r"^/api/(?:episodes|worlds)/[^/]+/cast/(?:[^/]+/versions/[^/]+/images|with-picture)/?$")
+    r"^/api/(?:episodes|worlds)/[^/]+/(?:cast/(?:[^/]+/versions/[^/]+/images|with-picture)"
+    r"|references/[^/]+/with-picture)/?$")
 PROP_UPLOAD_PATH_RE = re.compile(r"^/api/(?:episodes|worlds)/[^/]+/props/(?:[^/]+/photos|with-photo)/?$")  # api/prop_routes.py
 UNIVERSE_UPLOAD_PATH_RE = re.compile(r"^/api/worlds/[^/]+/photos/?$")  # api/world_routes.py
 FORM_OVERHEAD_BYTES = 64 * 1024
@@ -327,7 +328,23 @@ def _shots_view(episode_id: str, hide_prompts: bool = False) -> dict:
             "plan": {"errors": report["errors"], "notes": report["notes"], "text_policy": report["text_policy"]}}
 
 
-def _sheet_info(live_mode: bool) -> dict:
+def _reference_sheets(episode_id: str | None) -> tuple[dict, str | None]:
+    """The sheet views of a place and of an outfit in the episode's show (the main view first), and why
+    the show profile does not load (then the neutral sheets are shown)."""
+    from hfvg import cast_sheets
+    from hfvg.show_profile import ShowProfileError, neutral_profile, resolve_show_profile
+    error = None
+    try:
+        profile = resolve_show_profile(episode_id)
+    except ShowProfileError as e:
+        profile, error = neutral_profile(), str(e)
+    return {kind: {"lead": profile.reference_sheet(kind).lead,
+                   "views": [{k: v[k] for k in ("id", "role", "label", "main")}
+                             for v in cast_sheets.reference_views(kind, profile)]}
+            for kind in cast_store.REFERENCE_KINDS}, error
+
+
+def _sheet_info(live_mode: bool, episode_id: str | None = None) -> dict:
     from hfvg import cast_sheets
     info: dict[str, Any] = {
         "dry_run": _dry_run(), "live_mode": live_mode, "model_path": None, "model_error": None,
@@ -336,6 +353,7 @@ def _sheet_info(live_mode: bool) -> dict:
         "default_reference_options": cast_sheets.DEFAULT_REF_OPTIONS,
         "views": list(cast_sheets.TURNAROUND_VIEWS), "resolution": cast_sheets.SHEET_RESOLUTION,
     }
+    info["reference_sheets"], info["reference_sheets_error"] = _reference_sheets(episode_id)
     try:
         info["model_path"] = cast_sheets.sheet_model_path()
         cast_sheets.check_sheet_model(info["model_path"], 1)
@@ -534,6 +552,21 @@ class ApproveRequest(BaseModel):
     allow_placeholder: bool = False
 
 
+class ReferenceCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=cast_store.NAME_MAX)
+    description: str = Field("", max_length=cast_store.DESCRIPTION_MAX)
+    details: str = Field("", max_length=cast_store.OUTFIT_MAX)
+    slug: str | None = Field(None, max_length=32)
+    wearer_id: str | None = Field(None, max_length=40)
+
+
+class ReferenceUpdateRequest(BaseModel):
+    """Only the fields sent change; ``wearer_id`` null unlinks an outfit from its character."""
+    name: str | None = Field(None, max_length=cast_store.NAME_MAX)
+    description: str | None = Field(None, max_length=cast_store.DESCRIPTION_MAX)
+    wearer_id: str | None = Field(None, max_length=40)
+
+
 class ShotCastRequest(BaseModel):
     shots: dict[str, list[str | dict[str, Any]]] = Field(default_factory=dict)
     allow_text: dict[str, bool | None] = Field(default_factory=dict)
@@ -632,22 +665,26 @@ async def get_episode_cast(episode_id: str, authorization: str | None = Header(N
     await _require_viewer(library, authorization, studio_admin_token, CAST_HIDDEN)
     _, user_id, is_admin = await _actor(authorization, studio_admin_token)
     prompts_hidden = not await _may_see_prompts(episode_id, user_id, is_admin)
+    await _refresh_sheet_jobs(await _call(cast_store.list_characters, library)
+                              + await _call(cast_store.list_references, library))
     characters = await _call(cast_store.list_characters, library)
-    await _refresh_sheet_jobs(characters)
-    characters = await _call(cast_store.list_characters, library)
+    references = await _call(cast_store.list_references, library)
     series = await _call(cast_store.get_series, library[1]) if library[0] == "series" else None
     return {
         "episode_id": episode_id,
         "library": {"kind": library[0], "id": library[1]},
         "series": series,
         "characters": [_character_out(c) for c in characters],
+        "places": [_character_out(r) for r in references if r["kind"] == "place"],
+        "outfits": [_character_out(r) for r in references if r["kind"] == "outfit"],
         "shots": await asyncio.to_thread(_shots_view, episode_id, prompts_hidden),
         "prompts_hidden": prompts_hidden,
         "still_max_refs": await asyncio.to_thread(_still_cap),
-        "sheet": await asyncio.to_thread(_sheet_info, await _live_mode(episode_id)),
+        "sheet": await asyncio.to_thread(_sheet_info, await _live_mode(episode_id), episode_id),
         "limits": {"max_upload_bytes": cast_store.max_upload_bytes(), **cast_store.size_limits(),
                    "formats": ["PNG", "JPEG", "WebP"], "max_uploads_per_version": cast_store.MAX_UPLOADS_PER_VERSION,
-                   "max_characters": cast_store.MAX_CHARACTERS_PER_LIBRARY, "max_cast_per_shot": MAX_CAST_PER_SHOT},
+                   "max_characters": cast_store.MAX_CHARACTERS_PER_LIBRARY, "max_cast_per_shot": MAX_CAST_PER_SHOT,
+                   "max_references_per_kind": cast_store.MAX_REFERENCES_PER_KIND},
         "attestation": {"rights": list(cast_store.RIGHTS_VALUES), "likeness_gate": cast_store.LIKENESS_CONSENT},
         "can_edit": await _can_edit(episode_id, library, authorization, studio_admin_token),
         "can_revise_locks": is_admin,
@@ -756,15 +793,25 @@ async def set_shot_cast(episode_id: str, request: ShotCastRequest, authorization
     if unknown:
         raise HTTPException(status_code=400, detail=f"Unknown shots: {unknown}")
     library = await _library(episode_id)
-    known = {c["slug"] for c in await _call(cast_store.list_characters, library)}
+    characters = {c["slug"]: c for c in await _call(cast_store.list_characters, library)}
+    outfits = {o["slug"]: o for o in await _call(cast_store.list_references, library, "outfit")}
     for sid, entries in request.shots.items():
         try:
             parsed = parse_cast_request(entries, sid)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from None
-        missing = sorted({p["character"] for p in parsed} - known)
+        missing = sorted({p["character"] for p in parsed} - set(characters))
         if missing:
             raise HTTPException(status_code=400, detail=f"shot {sid}: {missing} are not in this episode's cast")
+        for p in parsed:
+            outfit = outfits.get(p.get("outfit") or "")
+            if p.get("outfit") and outfit is None:
+                raise HTTPException(status_code=400, detail=f"shot {sid}: outfit {p['outfit']!r} is not in this "
+                                                            "episode's outfits")
+            if outfit and outfit.get("wearer_id") not in (None, characters[p["character"]]["character_id"]):
+                raise HTTPException(status_code=400, detail=f"shot {sid}: {outfit['name']} is linked to another "
+                                                            f"character; {characters[p['character']]['name']} "
+                                                            "cannot wear it")
         if entries:
             items[sid]["cast"] = entries
         else:
@@ -785,6 +832,120 @@ async def set_shot_cast(episode_id: str, request: ShotCastRequest, authorization
     return {"episode_id": episode_id, "shots": await asyncio.to_thread(_shots_view, episode_id)}
 
 set_shot_cast.allow_members = True
+
+
+# ------------------------------------------------------------------------------- places and outfits
+# A place or an outfit is an entry of the cast library (hfvg.cast_store reference assets): these routes
+# create and edit them; their versions, pictures, sheets, locks, revisions, reopens and deletion use
+# the character routes below with its id. Who may change them: the cast library's writers.
+
+
+def _reference_kind(kind: str) -> str:
+    if kind not in cast_store.REFERENCE_KINDS:
+        raise HTTPException(status_code=404, detail="Not found")
+    return kind
+
+
+async def _reference_in(library: tuple[str, str], kind: str, character_id: str) -> dict:
+    reference = await _character_in(library, character_id)
+    if reference["kind"] != kind:
+        raise HTTPException(status_code=404, detail=f"{character_id} is not a {kind} of this episode's library")
+    return reference
+
+
+@router.get("/api/episodes/{episode_id}/references/{kind}")
+async def list_references(episode_id: str, kind: str, authorization: str | None = Header(None),
+                          studio_admin_token: str | None = Cookie(None)):
+    """The places (or outfits) of the episode's library, each with its versions, pictures and sheet jobs."""
+    episode_id = _episode_id(episode_id)
+    kind = _reference_kind(kind)
+    library = await _library(episode_id)
+    await _require_viewer(library, authorization, studio_admin_token, CAST_HIDDEN)
+    references = await _call(cast_store.list_references, library, kind)
+    return {"kind": kind, "library": {"kind": library[0], "id": library[1]},
+            "references": [_character_out(r) for r in references]}
+
+list_references.allow_members = True
+
+
+@router.post("/api/episodes/{episode_id}/references/{kind}")
+async def create_reference(episode_id: str, kind: str, request: ReferenceCreateRequest,
+                           authorization: str | None = Header(None), studio_admin_token: str | None = Cookie(None)):
+    """Add a place or an outfit to the episode's library (its series' when it is in a series): its name,
+    description, its version 1 details and, for an outfit, the character it is linked to."""
+    episode_id = _episode_id(episode_id)
+    kind = _reference_kind(kind)
+    actor, _, _ = await _actor(authorization, studio_admin_token)
+    library = await _library(episode_id)
+    await _require_library_writer(library, authorization, studio_admin_token)
+    _check_text(request.name, request.description, request.details)
+    reference = await _call(cast_store.create_reference, library, kind, request.name, request.description,
+                            request.details, request.slug or None, actor, episode_id=episode_id,
+                            wearer_id=request.wearer_id or None)
+    return {"reference": _character_out(reference)}
+
+create_reference.allow_members = True
+
+
+@router.post("/api/episodes/{episode_id}/references/{kind}/with-picture")
+async def create_reference_with_picture(
+    episode_id: str,
+    kind: str,
+    image_file: UploadFile = File(...),
+    name: str = Form(..., min_length=1, max_length=cast_store.NAME_MAX),
+    description: str = Form("", max_length=cast_store.DESCRIPTION_MAX),
+    wearer_id: str = Form("", max_length=40),
+    rights: str = Form(""),
+    depicts_real_person: str = Form("false"),
+    likeness_consent: str = Form("false"),
+    note: str = Form(""),
+    authorization: str | None = Header(None),
+    studio_admin_token: str | None = Cookie(None),
+):
+    """Add a place or an outfit from a reference photo, in one step (the checks, limits, rights
+    attestation and private storage of a character's picture upload; nothing is kept when any of it is
+    refused)."""
+    episode_id = _episode_id(episode_id)
+    kind = _reference_kind(kind)
+    actor, _, _ = await _actor(authorization, studio_admin_token)
+    library = await _library(episode_id)
+    await _require_library_writer(library, authorization, studio_admin_token)
+    _check_text(name, description)
+    attestation = await _call(cast_store.validate_attestation, rights, _flag(depicts_real_person),
+                              _flag(likeness_consent), note)
+    limit = cast_store.max_upload_bytes()
+    data = await image_file.read(limit + 1)
+    if len(data) > limit:
+        raise HTTPException(status_code=413, detail=f"That file is too large: pictures can be at most "
+                                                    f"{limit // (1024 * 1024)} MB")
+    reference = await _call(cast_store.create_reference_with_upload, library, kind, name, description, data,
+                            filename=image_file.filename, attestation=attestation, actor=actor,
+                            episode_id=episode_id, wearer_id=wearer_id or None)
+    return {"reference": _character_out(reference)}
+
+create_reference_with_picture.allow_members = True
+
+
+@router.post("/api/episodes/{episode_id}/references/{kind}/{character_id}")
+async def update_reference(episode_id: str, kind: str, character_id: str, request: ReferenceUpdateRequest,
+                           authorization: str | None = Header(None), studio_admin_token: str | None = Cookie(None)):
+    """Edit a place's or outfit's name and description, or link an outfit to a character of the library
+    (``wearer_id``; null unlinks it). A locked version keeps the words and pictures it was locked with."""
+    episode_id = _episode_id(episode_id)
+    kind = _reference_kind(kind)
+    actor, _, _ = await _actor(authorization, studio_admin_token)
+    library = await _library(episode_id)
+    await _require_library_writer(library, authorization, studio_admin_token)
+    await _reference_in(library, kind, character_id)
+    _check_text(request.name, request.description)
+    reference = await _call(cast_store.update_character, character_id, name=request.name,
+                            description=request.description, actor=actor, episode_id=episode_id)
+    if "wearer_id" in request.model_fields_set:
+        reference = await _call(cast_store.set_wearer, character_id, request.wearer_id or None, actor=actor,
+                                episode_id=episode_id)
+    return {"reference": _character_out(reference)}
+
+update_reference.allow_members = True
 
 
 @router.get("/api/episodes/{episode_id}/cast/{character_id}")
