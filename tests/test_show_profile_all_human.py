@@ -747,6 +747,19 @@ async def test_the_counter_names_the_outfit_the_moderator_wears_as_not_a_figure(
     assert not assumed_words(call["system"]) and not assumed_words(call["text"]), call["text"]
 
 
+async def test_a_recorded_count_counts_the_moderator_and_not_the_outfit(judged):
+    """A reviewer's count of S03 is checked against the same figures when it is recorded: the
+    moderator, and not the outfit the moderator wears."""
+    from hfvg.qc.g2_headcount import check_declared
+    from hfvg.qc.headcount import show_flag_figures
+
+    meta, flags = _metas()["S03"], show_flag_figures(EP)
+    check_declared({"moderator": 1}, meta, "S03 v1", flags)
+    with pytest.raises(ValueError, match=re.escape("figure id 'election-night-suit' is not one S03 v1 declares "
+                                                   "(moderator)")):
+        check_declared({"moderator": 1, "election-night-suit": 1}, meta, "S03 v1", flags)
+
+
 def _register_identity(fake) -> None:
     from hfvg.qc.identity import VisionCharacterDetector, VisionIdentityJudge, set_identity_judge
     from hfvg.qc.judges import JudgeService
