@@ -103,8 +103,8 @@ follows the headcount and identity judges' instructions and is part of their cac
   alone; a show without such flags gets none.
 - **Sees:** the still (or three frames of the clip inside its trim window), every figure by its id
   and name with its cast description (the locked one for a locked version), the first sheet image
-  of up to four declared characters, each labelled with the same id and name, and the shot's props
-  and place, named as not figures.
+  of up to four declared characters, each labelled with the same id and name, and the shot's props,
+  place and worn outfits, named as not figures.
 - **Answers:** in one call (`count_cast(media, shot_context)`), for every figure id: how many are in
   frame and whether they look like the declared character (`matches`); how many unexpected and
   background figures; a confidence. For a clip, the largest number seen in one frame.
@@ -350,4 +350,4 @@ any edit:
   identity judge, the style note and the budget for an all-human show with its own profile, and
   checks that no request names a kind of creature; `tests/test_qc_duck_identity.py` keeps the
   compatibility shim working. Red-green mutations M-730 to M-758 and M-764 to M-794 cover the
-  fail-closed rules.
+  fail-closed rules, and M-817 and M-818 the identity judge's outfit line and its cache key.
