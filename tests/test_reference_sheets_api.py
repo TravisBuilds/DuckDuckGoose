@@ -137,6 +137,12 @@ async def test_a_series_library_s_places_need_the_series_owner(studio):  # noqa:
     assert seen.status_code == 200 and [r["slug"] for r in seen.json()["references"]] == ["harbour"]
     res = other.post(_refs("place", OTHER_EP), json={"name": "Dock"})
     assert res.status_code == 403 and res.json()["detail"] == f"Series Harbor Tales {REFUSED}"
+    res = _add_with_photo(other, "place", "Dock", ep=OTHER_EP)
+    assert res.status_code == 403 and res.json()["detail"] == f"Series Harbor Tales {REFUSED}"
+    harbour = seen.json()["references"][0]
+    res = other.post(f"{_refs('place', OTHER_EP)}/{harbour['character_id']}", json={"name": "Dock"})
+    assert res.status_code == 403 and res.json()["detail"] == f"Series Harbor Tales {REFUSED}"
+    assert [r["name"] for r in other.get(_refs("place", OTHER_EP)).json()["references"]] == ["Harbour"]
     assert _add(owner, "outfit", "Gala suit")["library_kind"] == "series"
 
 
