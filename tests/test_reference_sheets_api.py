@@ -277,3 +277,7 @@ async def test_the_shot_editor_picks_a_place_and_outfits(studio):  # noqa: F811
     assert "place" not in stored and "place_version" not in stored
     res = owner.post(base, json={"shots": {"A02": {"cast": [{"character": "pip", "outfit": "harbour"}]}}})
     assert res.status_code == 400 and "is a place, not an outfit" in res.json()["detail"]
+    _create(owner, "Moss")
+    res = owner.post(base, json={"shots": {"A02": {"cast": [{"character": "moss", "outfit": "gala-suit"}]}}})
+    assert res.status_code == 400 and "Gala suit is linked to another character" in res.json()["detail"]
+    assert "cast" not in json.loads(path.read_text())["shots"][1]
