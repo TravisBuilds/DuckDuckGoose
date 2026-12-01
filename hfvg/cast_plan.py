@@ -22,7 +22,9 @@ cast entry's ``outfit``). Their pictures share the same room. Ref priority when 
 3. each worn outfit's first picture (its locked main view, else its primary photo);
 4. the place's first picture (a reference place's locked main view, else a props-library place's photo);
 5. each prop's first photo;
-6. then everyone's further pictures, in the same order (characters, outfits, place, props);
+6. then the further pictures round by round: every character's second picture, then every
+   character's third, and so on; then the outfits', the place's and the props' second pictures
+   (in that order), then their third, and so on;
 
 whatever does not fit goes into the grid sheet in the last slot (at most GRID_MAX_TILES tiles; the
 rest are reported, never dropped silently). ``shot_meta["props"]`` holds the place, then the outfits
@@ -214,10 +216,10 @@ def still_ref_cap() -> int:
 
 def _choose_refs(chars: list[dict], budget: int, materialize: bool,
                  things: list[dict] | None = None) -> tuple[list[tuple[str, Path, str]], list[str]]:
-    """[(key, path, label)] within ``budget`` slots, plus notes. chars and things (the shot's place,
-    then its props): [{"name", "images"}]. Order: the lineup (two or more characters), each
-    character's first picture, each place's and prop's first photo, then the characters' further
-    pictures, then the further photos."""
+    """[(key, path, label)] within ``budget`` slots, plus notes. chars and things (the shot's worn
+    outfits, its place, then its props): [{"name", "images"}]. Order: the lineup (two or more
+    characters), each character's first picture, each thing's first picture, then the characters'
+    further pictures round by round, then the things' further pictures round by round."""
     notes: list[str] = []
     with_images = [c for c in chars if c["images"]]
     shown = [t for t in things or [] if t["images"]]
@@ -268,6 +270,8 @@ def _choose_refs(chars: list[dict], budget: int, materialize: bool,
 
 def _role_name(image: dict) -> str:
     role = image.get("role") or "photo"
+    if cast_store.is_view_role(role):
+        return role[len(cast_store.VIEW_ROLE_PREFIX):].replace("_", " ") + " view"
     return {"upload": "reference", "master": "master", "head_sheet": "head sheet",
             "turnaround_three_quarter": "3/4 view", "turnaround_side": "side view",
             "turnaround_back": "back view", "turnaround_front": "front view"}.get(role, role)
@@ -307,9 +311,16 @@ def _plan_props(sid: str, plan: dict, items: dict[str, dict], where: str, errors
 
 
 def _ordered_views(images: list[dict], view_roles: list[str]) -> list[dict]:
-    """A reference asset's pictures with its further views in the show's sheet order."""
+    """A reference asset's pictures: its main view (or its photos) as they come, then its further views
+    in the show's sheet order (views the show no longer lists last, by name)."""
     order = {role: i for i, role in enumerate(view_roles)}
-    return sorted(images, key=lambda i: (order.get(i.get("role"), len(order)), i.get("role") or ""))
+
+    def rank(item: tuple[int, dict]) -> tuple[int, int, str]:
+        n, image = item
+        role = image.get("role") or ""
+        return (1, order.get(role, len(order)), role) if cast_store.is_view_role(role) else (0, n, "")
+
+    return [image for _n, image in sorted(enumerate(images), key=rank)]
 
 
 def _plan_reference(sid: str, asset: dict, number: int | None, what: str, verified: dict, report: dict,
@@ -457,6 +468,9 @@ def plan_cast(episode_id: str, plans: dict[str, dict[str, Any]], *, live: bool,
             picked = picked[len(place_entry):]
         things = worn_things + place_things + things
         picked = place_entry + worn + picked
+        if shot_report.get("props"):
+            order = {(p["kind"], p["slug"]): n for n, p in enumerate(picked)}
+            shot_report["props"].sort(key=lambda r: order.get((r["kind"], r["slug"]), len(order)))
         explicit = len(plan.get("ref_keys") or [])
         budget = cap - RESERVED_SLOTS - explicit
         chosen, notes = _choose_refs(chars, budget, materialize, things)
