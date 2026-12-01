@@ -82,6 +82,20 @@ export interface CastCharacter {
   library_id: string;
   default_version: number;
   versions: CastVersion[];
+  /** 'place' or 'outfit' for a reference entry of the cast library (CastView places and outfits). */
+  kind?: ReferenceKind | 'character';
+  /** An outfit linked to a character is worn only by them (character_id; null = anyone). */
+  wearer_id?: string | null;
+}
+
+export type ReferenceKind = 'place' | 'outfit';
+
+/** One view of a place's or outfit's sheet, from the episode's show (the main view first). */
+export interface ReferenceSheetView {
+  id: string;
+  role: string;
+  label: string;
+  main: boolean;
 }
 
 export interface CastShot {
@@ -98,7 +112,12 @@ export interface CastShot {
 export interface CastPick {
   character: string;
   version: number | null;
+  /** The outfit the character wears in the shot (an outfit's id), and which of its versions. */
+  outfit?: string;
+  outfit_version?: number;
 }
+
+export type CastEntryOut = string | { character: string; version?: number; outfit?: string; outfit_version?: number };
 
 export interface SheetEstimate {
   stage: string;
@@ -128,6 +147,8 @@ export interface CastView {
   library: { kind: 'episode' | 'series'; id: string };
   series: SeriesInfo | null;
   characters: CastCharacter[];
+  places?: CastCharacter[];
+  outfits?: CastCharacter[];
   shots: {
     uploaded: boolean;
     shots: CastShot[];
@@ -143,6 +164,9 @@ export interface CastView {
     model_error: string | null;
     text_options: [number, number];
     reference_options: [number, number];
+    /** The episode's show's place and outfit sheets (absent when its show profile cannot be read). */
+    reference_sheets?: Partial<Record<ReferenceKind, { lead: string; views: ReferenceSheetView[] }>>;
+    reference_sheets_error?: string | null;
   };
   limits: {
     max_upload_bytes: number;
@@ -153,6 +177,7 @@ export interface CastView {
     max_uploads_per_version: number;
     max_characters: number;
     max_cast_per_shot: number;
+    max_references_per_kind?: number;
   };
   can_edit: boolean;
   /** Admins may rewrite the words of a locked look and replace its sheet pictures, also during a run. */
@@ -261,45 +286,113 @@ export declare function bodyNote(
   character: Pick<CastCharacter, 'body_type' | 'sheet_pose'> | null | undefined,
   choices?: BodyChoice[],
 ): string | null;
-export declare function versionPictures(version: CastVersion | null | undefined): {
+export declare function versionPictures(version: CastVersion | null | undefined, roles?: string[]): {
   uploads: CastImage[];
   options: CastImage[];
   sheet: CastImage[];
   archived: CastImage[];
 };
-export declare function sheetInUse(version: CastVersion | null | undefined): CastImage[];
+export declare function sheetInUse(version: CastVersion | null | undefined, roles?: string[]): CastImage[];
 export declare function activeJobs(version: CastVersion | null | undefined): SheetJob[];
 export declare function anyActiveJobs(characters: CastCharacter[] | null | undefined): boolean;
 export declare function latestRequest(version: CastVersion | null | undefined): SheetJob[];
 export declare function jobStatusText(status: string): string;
-export declare function requestProblems(version: CastVersion | null | undefined): string[];
+export declare function requestProblems(version: CastVersion | null | undefined, labels?: Record<string, string>): string[];
 export declare function sheetStep(version: CastVersion | null | undefined): SheetStep;
 export declare function optionCounts(fromPicture: boolean): number[];
 export declare function defaultOptionCount(fromPicture: boolean): number;
 export declare function estimateText(estimate: Pick<SheetEstimate, 'count' | 'dry_run' | 'total_usd_micros'>): string;
 export declare function estimateWhat(estimate: Pick<SheetEstimate, 'count'>): string;
-export declare function sheetHasPlaceholders(version: CastVersion | null | undefined): boolean;
+export declare function sheetHasPlaceholders(version: CastVersion | null | undefined, roles?: string[]): boolean;
 export declare function sheetAdminBody(
   action: 'reopen' | 'relock' | 'cancel',
   reason: string,
   version: CastVersion | null | undefined,
   dryRun: boolean,
+  roles?: string[],
 ): { reason: string; allow_placeholder?: boolean };
 export declare function lockedDescription(
-  character: Pick<CastCharacter, 'name' | 'description'>,
+  character: Pick<CastCharacter, 'name' | 'description' | 'kind'>,
   version: Pick<CastVersion, 'clause' | 'outfit'>,
 ): string;
 
-export declare function castPicks(cast: (string | { character: string; version?: number | null })[] | null | undefined): CastPick[];
-export declare function castEntries(picks: CastPick[]): (string | { character: string; version: number })[];
+/** The words and pictures of a sheet's steps; "{name}" and "{v}" are filled in by fillWords. */
+export interface SheetWords {
+  title: string;
+  roles: string[];
+  labels: Record<string, string>;
+  steps: Record<SheetStep, string>;
+  options: string;
+  pick: string;
+  pickQuestion: string;
+  picked: string;
+  fromPicture: string;
+  derived: string;
+  checkFurther: string;
+  makeFurther: string;
+  redoFurther: string;
+  redoQuestion: string;
+  redoNewQuestion: string;
+  startOverQuestion: string;
+  approve: string;
+  approveQuestion: string;
+  approved: string;
+  blocked: string;
+}
+export interface ReferenceText {
+  one: string;
+  intro: string;
+  empty: string;
+  add: string;
+  namePlaceholder: string;
+  describe: string;
+  photoHint: string;
+  sheet: string;
+  newVersion: string;
+  newVersionHint: string;
+  versionPlaceholder: string;
+}
+export type LibraryTab = 'characters' | 'places' | 'outfits';
+export declare const LIBRARY_TABS: { id: LibraryTab; label: string }[];
+export declare const REFERENCE_TEXT: Record<ReferenceKind, ReferenceText>;
+export declare const CHARACTER_SHEET_WORDS: SheetWords;
+export declare function sheetWords(kind: string | null | undefined, view: Pick<CastView, 'sheet'> | null | undefined): SheetWords;
+export declare function fillWords(text: string, values?: { name?: string; v?: number | string }): string;
+export declare function referencesOf(view: Pick<CastView, 'places' | 'outfits'> | null | undefined, kind: ReferenceKind): CastCharacter[];
+export declare function referenceAddForm(
+  view: Pick<CastView, 'can_edit' | 'places' | 'outfits' | 'limits'> | null | undefined,
+  kind: ReferenceKind,
+): { shown: boolean; title: string };
+export declare function addReferenceProblem(
+  kind: ReferenceKind,
+  name: string | null | undefined,
+  file: { name?: string; type?: string; size?: number } | null | undefined,
+  answers: RightsAnswers | null | undefined,
+  maxBytes?: number | null,
+): string | null;
+export declare function referencePictureFields(
+  fields: { name?: string; description?: string; wearer_id?: string | null } | null | undefined,
+  answers: RightsAnswers,
+): [string, string][];
+export declare function outfitChoices<T extends Pick<CastCharacter, 'wearer_id'>>(
+  outfits: T[] | null | undefined,
+  character: Pick<CastCharacter, 'character_id'> | null | undefined,
+): T[];
+
+export declare function castPicks(
+  cast: (string | { character: string; version?: number | null; outfit?: string | null; outfit_version?: number | null })[]
+    | null | undefined,
+): CastPick[];
+export declare function castEntries(picks: CastPick[]): CastEntryOut[];
 export declare function toggleCast(picks: CastPick[], slug: string): CastPick[];
 export declare function setCastVersion(picks: CastPick[], slug: string, version: number | null): CastPick[];
+export declare function setCastOutfit(picks: CastPick[], slug: string, outfit: string | null): CastPick[];
 export declare function samePicks(a: CastPick[] | null | undefined, b: CastPick[] | null | undefined): boolean;
 export declare function shotCastChanges(
   shots: CastShot[],
   picks: Record<string, CastPick[]>,
   allowText: Record<string, boolean | null>,
-): { shots: Record<string, (string | { character: string; version: number })[]>; allow_text: Record<string, boolean | null> } | null;
+): { shots: Record<string, CastEntryOut[]>; allow_text: Record<string, boolean | null> } | null;
 
 export declare function draftCastRows(cast: DraftCastEntry[] | null | undefined): DraftCastRow[];
 export declare function castRowsProblem(rows: DraftCastRow[]): string | null;

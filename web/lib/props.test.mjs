@@ -7,9 +7,11 @@ import {
   castSlug,
   draftProblem,
   draftValue,
+  entryOutfit,
   historyText,
   historyValue,
   itemPhotos,
+  setEntryOutfit,
   planStateText,
   propAddForm,
   savedText,
@@ -182,4 +184,26 @@ test('the result line of a save: members are told which shots to change, admins 
   for (const response of [broken, both]) {
     assert.doesNotMatch(savedText(response)?.text ?? '', /kling|seedream|Limit source|model/i);
   }
+});
+
+test('a picked character can wear an outfit in the shot; the entry keeps its character version', () => {
+  const cast = ['pip', { character: 'mara', version: 2 }];
+  assert.equal(entryOutfit(cast[0]), '');
+  const dressed = setEntryOutfit(setEntryOutfit(cast, 'pip', 'coat'), 'mara', 'suit');
+  assert.deepEqual(dressed, [{ character: 'pip', outfit: 'coat' }, { character: 'mara', version: 2, outfit: 'suit' }]);
+  assert.equal(entryOutfit(dressed[1]), 'suit');
+  assert.deepEqual(setEntryOutfit(dressed, 'pip', ''), ['pip', dressed[1]], 'no outfit: the id alone again');
+  assert.deepEqual(setEntryOutfit(dressed, 'mara', ''), [dressed[0], { character: 'mara', version: 2 }]);
+  assert.deepEqual(toggleCastEntry(dressed, 'pip', 6), [dressed[1]], 'a removed character loses its outfit pick');
+  const saved = shot({ cast });
+  assert.deepEqual(shotChanges(saved, { cast: dressed }), { cast: dressed });
+  assert.deepEqual(shotChanges(saved, { cast: setEntryOutfit(dressed, 'pip', '').map((e, i) => (i ? cast[1] : e)) }), {},
+    'taking the outfit off again is no change');
+});
+
+test('the history names the outfit a character wears', () => {
+  const names = { mara: 'Mara', suit: 'Gala suit', harbour: 'Harbour' };
+  assert.equal(historyValue('cast', [{ character: 'mara', outfit: 'suit' }, 'pip'], names), 'Mara in Gala suit, pip');
+  assert.equal(historyValue('cast', [{ character: 'mara', version: 2, outfit: 'gone' }], names), 'Mara in gone');
+  assert.equal(historyValue('place', 'harbour', names), 'Harbour');
 });
