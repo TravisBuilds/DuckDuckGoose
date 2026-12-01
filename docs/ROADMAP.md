@@ -13,7 +13,7 @@ Planned features and improvements for the Hands-Free Video Generator.
 - Web UI (basic)
 - CLI tools
 - Audio stage: voiceover, SFX, music, mix and delivery QC before the final cut (PRs #17 and #18)
-- Red-green mutation testing (792 tests: 787 mutations + 5 probes, as of 2026-12-01)
+- Red-green mutation testing (820 tests: 815 mutations + 5 probes, as of 2026-12-01)
 - Automated QC judges, off by default behind `HFVG_QC_JUDGES_ENABLED` ([QC-JUDGES.md](QC-JUDGES.md))
 - Show profiles: everything one show needs is its own data (`show.json`), the engine holds no
   show's rules ([SHOW-PROFILE.md](SHOW-PROFILE.md), below)
@@ -50,8 +50,8 @@ describe (new runs already send the still rubric, which nothing reads without a 
   balance: the line bounds the spend), verdicts cached by content, and a "judge budget used up"
   reason when the line runs out;
 - tests: fake-judge unit tests for every path, shows without a duck (`tests/test_qc_any_show.py`), a
-  workflow test, a replay test of a run parked at review before the patch, red-green M-730 to M-758
-  and M-764 to M-794.
+  workflow test, a replay test of a run parked at review before the patch, red-green M-730 to M-758,
+  M-764 to M-794, and M-817 to M-818 (an outfit in the identity judge).
 
 Left: turning the flag on after a look at the first live verdicts, with the chosen model's prices in
 `HFVG_QC_JUDGE_USD_PER_MTOK_IN` / `_OUT` (required for any model but the default); deciding whether
