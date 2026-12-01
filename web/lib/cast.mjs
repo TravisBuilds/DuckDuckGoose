@@ -205,25 +205,34 @@ export function bodyNote(character, choices = BODY_TYPES) {
   return pose ? `${body} Pose in the character sheet: ${pose}` : body;
 }
 
+/** The sheet pictures among `images` in the order of `roles`, then any view a show no longer lists. */
+function sheetOf(images, roles) {
+  const listed = roles.map(role => images.find(i => i.role === role)).filter(Boolean);
+  const more = images.filter(i => i.role.startsWith('view_') && !roles.includes(i.role))
+    .sort((a, b) => a.role.localeCompare(b.role));
+  return [...listed, ...more];
+}
+
 /**
  * A version's pictures: the creator's uploads (main one first), the look options, the sheet, and
  * while an admin has a locked look's sheet pictures reopened, the archived sheet its lock still
  * covers (api/cast_routes.py archived_images; shots use it until the new sheet is locked).
+ * roles: the sheet's pictures in the order shown (a place's or outfit's: sheetWords(kind).roles).
  */
-export function versionPictures(version) {
+export function versionPictures(version, roles = SHEET_ORDER) {
   const images = (version?.images ?? []).filter(i => i.status === 'active');
   const archived = version?.sheet_reopen ? version.archived_images ?? [] : [];
   return {
     uploads: images.filter(i => i.role === 'upload').sort((a, b) => Number(b.is_primary) - Number(a.is_primary)),
     options: images.filter(i => i.role === 'master_option'),
-    sheet: SHEET_ORDER.map(role => images.find(i => i.role === role)).filter(Boolean),
-    archived: SHEET_ORDER.map(role => archived.find(i => i.role === role)).filter(Boolean),
+    sheet: sheetOf(images, roles),
+    archived: sheetOf(archived, roles),
   };
 }
 
 /** The sheet shots use for a version: the archived one while a locked look's sheet is reopened. */
-export function sheetInUse(version) {
-  const pictures = versionPictures(version);
+export function sheetInUse(version, roles = SHEET_ORDER) {
+  const pictures = versionPictures(version, roles);
   return version?.locked && version?.sheet_reopen ? pictures.archived : pictures.sheet;
 }
 
@@ -249,11 +258,11 @@ export function jobStatusText(status) {
 }
 
 /** Plain-words lines for the pictures of the latest request that were not made. */
-export function requestProblems(version) {
+export function requestProblems(version, labels = PICTURE_LABELS) {
   return latestRequest(version)
     .filter(j => ['failed', 'refused', 'pending_reconcile'].includes(j.status))
     .map(j => {
-      const what = PICTURE_LABELS[j.view] ?? j.view;
+      const what = labels[j.view] ?? j.view;
       return `${what}: ${jobStatusText(j.status)}${j.error ? ` (${j.error})` : ''}`;
     });
 }
@@ -312,46 +321,234 @@ export function estimateWhat(estimate) {
 }
 
 /** The sheet still needs placeholder approval (dry-run stand-ins) to be locked. */
-export function sheetHasPlaceholders(version) {
-  return versionPictures(version).sheet.some(i => i.placeholder);
+export function sheetHasPlaceholders(version, roles = SHEET_ORDER) {
+  return versionPictures(version, roles).sheet.some(i => i.placeholder);
 }
 
 /**
  * The body of an admin's reopen-sheets, relock-sheets or cancel-reopen-sheets (api/cast_routes.py):
  * the reason, and for a relock in preview mode whether stand-in pictures may be locked.
  */
-export function sheetAdminBody(action, reason, version, dryRun) {
+export function sheetAdminBody(action, reason, version, dryRun, roles = SHEET_ORDER) {
   const body = { reason: String(reason ?? '').trim() };
-  return action === 'relock' ? { ...body, allow_placeholder: Boolean(dryRun) && sheetHasPlaceholders(version) } : body;
+  return action === 'relock'
+    ? { ...body, allow_placeholder: Boolean(dryRun) && sheetHasPlaceholders(version, roles) }
+    : body;
 }
+
+const CLAUSE_LABEL = { place: ' (the setting)', outfit: ' (outfit)' };
 
 /**
  * The description a locked look was locked with, read back from its words ("<Name>: <description>;
- * outfit: <outfit>.", hfvg/cast_prompt.py character_clause); the character's description when the
- * words hold no description under its current name.
+ * outfit: <outfit>." for a character, "<Name> (the setting): <description>; <details>." for a place
+ * and "<Name> (outfit): ..." for an outfit; hfvg/cast_prompt.py character_clause and reference_clause);
+ * the description it has now when the words hold no description under its current name.
  */
 export function lockedDescription(character, version) {
-  const head = `${character.name}: `;
+  const reference = character.kind === 'place' || character.kind === 'outfit';
+  const head = `${character.name}${reference ? CLAUSE_LABEL[character.kind] : ''}: `;
   let text = String(version.clause ?? '');
   if (!text.startsWith(head)) return character.description;
   text = text.slice(head.length).replace(/\.$/, '');
   const outfit = String(version.outfit ?? '').replace(/\.$/, '');
-  const tail = `; outfit: ${outfit}`;
+  const tail = reference ? `; ${outfit}` : `; outfit: ${outfit}`;
   return outfit && text.endsWith(tail) ? text.slice(0, -tail.length) : text;
+}
+
+// ---------------------------------------------------------------------------------- places and outfits
+
+/** The cast library's tabs: its characters, its places (locations and sets) and its outfits (wardrobe). */
+export const LIBRARY_TABS = [
+  { id: 'characters', label: 'Characters' },
+  { id: 'places', label: 'Places' },
+  { id: 'outfits', label: 'Outfits' },
+];
+
+/** What the panel says about each kind of reference entry (api/cast_routes.py references). */
+export const REFERENCE_TEXT = {
+  place: {
+    one: 'place',
+    intro: 'Locations and sets. Describe each one and add a photo if you have one, then lock its sheet so every '
+      + 'shot set there looks the same.',
+    empty: 'No places yet.',
+    add: 'Add a place',
+    namePlaceholder: 'Name, e.g. Harbour',
+    describe: 'What it looks like, the same in every shot: layout, materials, colours, light',
+    photoHint: 'A clear photo of the whole place works best.',
+    sheet: 'Place sheet',
+    newVersion: 'New version of this place',
+    newVersionHint: 'Made from this locked place, so its layout and materials stay the same.',
+    versionPlaceholder: 'What changes, e.g. at night with the lamps lit',
+  },
+  outfit: {
+    one: 'outfit',
+    intro: 'Wardrobe. Describe each outfit and add a photo if you have one, then lock its sheet. A shot can name the '
+      + 'outfit a character wears; an outfit linked to a character is worn only by them.',
+    empty: 'No outfits yet.',
+    add: 'Add an outfit',
+    namePlaceholder: 'Name, e.g. Winter coat',
+    describe: 'What it looks like: cut, fabric, colours, fastenings, accessories',
+    photoHint: 'A clear photo of the whole outfit on a plain background works best.',
+    sheet: 'Outfit sheet',
+    newVersion: 'New version of this outfit',
+    newVersionHint: 'Made from this locked outfit, so its cut and fabric stay the same.',
+    versionPlaceholder: 'What changes, e.g. with the hood up',
+  },
+};
+
+/** The words and pictures of a character's sheet steps (the Cast panel as it always was). */
+export const CHARACTER_SHEET_WORDS = {
+  title: 'Character sheet',
+  roles: SHEET_ORDER,
+  labels: PICTURE_LABELS,
+  steps: SHEET_STEP_TEXT,
+  options: 'Look options',
+  pick: 'Use this look',
+  pickQuestion: 'Use this look instead? The turnaround made from the old one is cleared.',
+  picked: 'Main look picked.',
+  fromPicture: 'My main picture (it stays the reference for the face and design)',
+  derived: 'The options keep the locked look of version {v} and change the outfit only.',
+  checkFurther: 'Check the price of the turnaround',
+  makeFurther: 'Make the turnaround',
+  redoFurther: 'Redo the turnaround',
+  redoQuestion: 'Clear the turnaround and make it again from the same main look?',
+  redoNewQuestion: 'Clear the new turnaround and make it again from the same main look?',
+  startOverQuestion: 'Clear the whole sheet (options, main look and turnaround) and start over?',
+  approve: 'Approve and lock this look',
+  approveQuestion: 'Approve and lock this look of {name}? A locked look cannot be changed; a new outfit becomes a new version.',
+  approved: "{name}'s look is locked.",
+  blocked: "Character sheets can't be made on this server right now. An admin can check its picture settings.",
+};
+
+function joinNames(names) {
+  if (names.length <= 1) return names[0] ?? '';
+  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+/**
+ * The words and pictures of a sheet's steps for a character, a place or an outfit. A place's and an
+ * outfit's views come from the episode's show (view.sheet.reference_sheets: the main view first);
+ * "{name}" and "{v}" are filled in by fillWords.
+ */
+export function sheetWords(kind, view) {
+  if (kind !== 'place' && kind !== 'outfit') return CHARACTER_SHEET_WORDS;
+  const noun = REFERENCE_TEXT[kind].one;
+  const views = view?.sheet?.reference_sheets?.[kind]?.views ?? [];
+  const mainLabel = views.find(v => v.main)?.label ?? 'Main view';
+  const main = mainLabel.toLowerCase();
+  const further = views.filter(v => !v.main);
+  const labels = { upload: 'Your photo', master_option: `${mainLabel} option`, master: mainLabel,
+    ...Object.fromEntries(further.map(v => [v.role, v.label])) };
+  return {
+    title: REFERENCE_TEXT[kind].sheet,
+    roles: views.length ? views.map(v => v.role) : ['master'],
+    labels,
+    steps: {
+      start: `Make a few versions of the ${main} to choose from. Pick one, and we make the rest of the ${noun} sheet from it.`,
+      working: SHEET_STEP_TEXT.working,
+      pick: `Pick the ${main} that fits best. The other views are made from it.`,
+      turnaround: further.length
+        ? `Now make the other views: ${joinNames(further.map(v => v.label.toLowerCase()))}.`
+        : 'Now make the other views.',
+      approve: `Check the sheet. When you approve it, this ${noun} is locked and used for every shot that names it.`,
+      relock: SHEET_STEP_TEXT.relock,
+      locked: `Locked. These pictures keep this ${noun} looking the same in every shot.`,
+    },
+    options: `${mainLabel} options`,
+    pick: 'Use this one',
+    pickQuestion: `Use this one instead? The other views made from the old one are cleared.`,
+    picked: `${mainLabel} picked.`,
+    fromPicture: 'My main photo (it stays the reference)',
+    derived: `The options keep the locked ${noun} of version {v} and change only what this version says.`,
+    checkFurther: 'Check the price of the other views',
+    makeFurther: 'Make the other views',
+    redoFurther: 'Redo the other views',
+    redoQuestion: `Clear the other views and make them again from the same ${main}?`,
+    redoNewQuestion: `Clear the new views and make them again from the same ${main}?`,
+    startOverQuestion: `Clear the whole sheet (options, ${main} and other views) and start over?`,
+    approve: `Approve and lock this ${noun}`,
+    approveQuestion: `Approve and lock ${'{name}'}? A locked ${noun} cannot be changed; a new version can be made from it.`,
+    approved: '{name} is locked.',
+    blocked: "Sheets can't be made on this server right now. An admin can check its picture settings.",
+  };
+}
+
+/** A sheet word with its "{name}" and "{v}" filled in. */
+export function fillWords(text, values = {}) {
+  return String(text ?? '').replace(/\{(name|v)\}/g, (_m, key) => String(values[key] ?? ''));
+}
+
+/** The places or outfits of the cast view (none for a view without them, such as a Universe's). */
+export function referencesOf(view, kind) {
+  return (kind === 'place' ? view?.places : view?.outfits) ?? [];
+}
+
+/** The add form of a kind of reference: for those who may change the cast library, while there is room. */
+export function referenceAddForm(view, kind) {
+  const max = view?.limits?.max_references_per_kind ?? 0;
+  return { shown: Boolean(view?.can_edit) && referencesOf(view, kind).length < max, title: REFERENCE_TEXT[kind].add };
+}
+
+/** Why a place or outfit cannot be added yet (null when it can): a name, and a photo's checks when one is chosen. */
+export function addReferenceProblem(kind, name, file, answers, maxBytes) {
+  if (!String(name ?? '').trim()) return `Give the ${REFERENCE_TEXT[kind].one} a name.`;
+  if (!file) return null;
+  return pictureProblem(file, maxBytes) ?? rightsProblem(answers);
+}
+
+/** The form fields, besides the photo, of POST /api/episodes/{id}/references/{kind}/with-picture. */
+export function referencePictureFields(fields, answers) {
+  const wearer = String(fields?.wearer_id ?? '').trim();
+  return [
+    ['name', String(fields?.name ?? '').trim()],
+    ['description', String(fields?.description ?? '').trim()],
+    ...(wearer ? [['wearer_id', wearer]] : []),
+    ...rightsFields(answers),
+  ];
+}
+
+/** The outfits a character may wear in a shot: those linked to them and those linked to nobody. */
+export function outfitChoices(outfits, character) {
+  return (outfits ?? []).filter(o => !o.wearer_id || o.wearer_id === character?.character_id);
 }
 
 // ---------------------------------------------------------------------------------- who is in each shot
 
-/** A shot's cast as picks [{character, version}] (version null = the character's default version). */
+/**
+ * A shot's cast as picks [{character, version}] (version null = the character's default version), with
+ * the outfit the character wears in the shot (and its version) when the entry names one.
+ */
 export function castPicks(cast) {
-  return (cast ?? []).map(entry => (typeof entry === 'string'
-    ? { character: entry, version: null }
-    : { character: entry.character, version: entry.version ?? null }));
+  return (cast ?? []).map(entry => {
+    if (typeof entry === 'string') return { character: entry, version: null };
+    const pick = { character: entry.character, version: entry.version ?? null };
+    if (entry.outfit) {
+      pick.outfit = entry.outfit;
+      if (entry.outfit_version) pick.outfit_version = entry.outfit_version;
+    }
+    return pick;
+  });
 }
 
-/** shots.json `cast` entries of picks: the id alone for the default version. */
+/** shots.json `cast` entries of picks: the id alone for the default version and no outfit. */
 export function castEntries(picks) {
-  return picks.map(p => (p.version ? { character: p.character, version: p.version } : p.character));
+  return picks.map(p => {
+    if (!p.version && !p.outfit) return p.character;
+    return {
+      character: p.character,
+      ...(p.version ? { version: p.version } : {}),
+      ...(p.outfit ? { outfit: p.outfit, ...(p.outfit_version ? { outfit_version: p.outfit_version } : {}) } : {}),
+    };
+  });
+}
+
+/** The outfit a picked character wears in the shot ('' or null: none). */
+export function setCastOutfit(picks, slug, outfit) {
+  return picks.map(p => {
+    if (p.character !== slug) return p;
+    const pick = { character: p.character, version: p.version ?? null };
+    return outfit ? { ...pick, outfit } : pick;
+  });
 }
 
 /** Add or remove a character from a shot's picks (order kept; at most MAX_CAST_PER_SHOT). */

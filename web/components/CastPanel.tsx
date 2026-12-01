@@ -1,14 +1,16 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { API_URL, ApiError, apiFetch, postJson } from '@/lib/studio-api';
 import {
   BODY_TYPES,
+  LIBRARY_TABS,
   PICTURE_ACCEPT,
   PICTURE_LABELS,
+  REFERENCE_TEXT,
   REOPENED_TEXT,
-  SHEET_STEP_TEXT,
   addForm,
+  addReferenceProblem,
   addWithPhotoProblem,
   anyActiveJobs,
   bodyFields,
@@ -18,19 +20,26 @@ import {
   emptyRights,
   estimateText,
   estimateWhat,
+  fillWords,
   loadBodyPresets,
   lockedDescription,
   optionCounts,
+  outfitChoices,
   pictureHint,
   pictureProblem,
+  referenceAddForm,
+  referencePictureFields,
+  referencesOf,
   requestProblems,
   rightsFields,
   rightsProblem,
+  setCastOutfit,
   setCastVersion,
   sheetAdminBody,
   sheetHasPlaceholders,
   sheetInUse,
   sheetStep,
+  sheetWords,
   shotCastChanges,
   toggleCast,
   versionPictures,
@@ -43,6 +52,8 @@ import type {
   CastPick,
   CastVersion,
   CastView,
+  LibraryTab,
+  ReferenceKind,
   RightsAnswers,
   SeriesInfo,
   SheetEstimate,
@@ -58,8 +69,9 @@ import { RightsQuestions } from './RightsQuestions';
 import { CharacterCard as PlayfulCharacterCard } from './playful';
 
 /**
- * The episode's cast: who is in the video, their pictures and locked character sheets, and who is
- * in each shot; or, with `universe`, the characters of a Universe (api/world_routes.py), whose looks
+ * The episode's cast library: who is in the video, their pictures and locked character sheets, its
+ * places and outfits (the same pictures, sheets and locks; tabs), and who is in each shot and what they
+ * wear; or, with `universe`, the characters of a Universe (api/world_routes.py), whose looks
  * are locked from an episode in it. Every action is an API route under `apiBase`
  * (/api/episodes/{id} or /api/worlds/{id}; api/cast_routes.py), which stays the authority: a
  * refused action shows the API's reason (a refused spend in calm words). Paid sheet pictures show
@@ -96,6 +108,11 @@ function problemText(e: unknown): string {
   return e instanceof ApiError ? calmText(e.message) : UNREACHABLE;
 }
 
+/** 'place' or 'outfit' for a reference entry of the cast library, null for a character. */
+function referenceKind(entry: CastCharacter): ReferenceKind | null {
+  return entry.kind === 'place' || entry.kind === 'outfit' ? entry.kind : null;
+}
+
 function Thumb({ image, label }: { image: CastImage; label?: string }) {
   const text = label ?? PICTURE_LABELS[image.role] ?? image.role;
   return (
@@ -124,13 +141,13 @@ function PictureTile({ image, label, children }: { image: CastImage; label?: str
   );
 }
 
-/** A character sheet as a compact grid of thumbnails, each opening the full picture. */
-function SheetGrid({ images }: { images: CastImage[] }) {
+/** A sheet as a compact grid of thumbnails, each opening the full picture. */
+function SheetGrid({ images, labels = PICTURE_LABELS }: { images: CastImage[]; labels?: Record<string, string> }) {
   return (
     <>
       <ul className="grid grid-cols-4 gap-1.5">
         {images.map((image) => {
-          const text = PICTURE_LABELS[image.role] ?? image.role;
+          const text = labels[image.role] ?? image.role;
           return (
             <li key={image.image_id} data-testid={`cast-image-${image.image_id}`}>
               <a href={`${API_URL}${image.url}`} target="_blank" rel="noreferrer" title={`${text}: open the full picture`}
@@ -161,6 +178,8 @@ function PictureUpload({ apiBase, character, version, view, busy, act, note }: {
   const fileIssue = file ? (pictureProblem(file, limits.max_upload_bytes) ?? size.problem) : null;
   const rightsIssue = rightsProblem(rights);
   const group = `rights-${character.slug}-${version.version}`;
+  const kind = referenceKind(character);
+  const best = kind ? REFERENCE_TEXT[kind].photoHint : 'A clear full-body picture on a plain background works best.';
 
   const send = async () => {
     if (!file) return;
@@ -184,7 +203,7 @@ function PictureUpload({ apiBase, character, version, view, busy, act, note }: {
     <div className="mt-3 p-3 rounded-lg bg-gray-50" data-testid={`cast-upload-${character.slug}`}>
       <p className="text-sm font-semibold">Add a picture of {character.name}</p>
       <p className="text-xs text-gray-600 mb-2" id={`cast-upload-hint-${character.slug}`}>
-        {pictureHint(limits)} A clear full-body picture on a plain background works best.
+        {pictureHint(limits)} {best}
       </p>
       <input
         key={inputKey}
@@ -223,8 +242,9 @@ function SheetSection({ apiBase, view, character, version, busy, act, note }: {
   note: CastNote | null;
 }) {
   const here = `${character.slug}:sheet`;
+  const words = sheetWords(character.kind, view);
   const step = sheetStep(version);
-  const pictures = versionPictures(version);
+  const pictures = versionPictures(version, words.roles);
   const reopened = Boolean(version.locked && version.sheet_reopen);
   const admin = Boolean(view.can_revise_locks);
   const [relockReason, setRelockReason] = useState('');
@@ -243,10 +263,10 @@ function SheetSection({ apiBase, view, character, version, busy, act, note }: {
   const [estimateIssue, setEstimateIssue] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<MoneyProblem | null>(null);
   const base = `${apiBase}/cast/${character.character_id}/versions/${version.version}`;
-  const problems = requestProblems(version);
+  const problems = requestProblems(version, words.labels);
   const canEdit = view.can_edit;
   const sheetBlock = view.sheet.model_error
-    ? "Character sheets can't be made on this server right now. An admin can check its picture settings."
+    ? words.blocked
     : !view.sheet.dry_run && !view.sheet.live_mode
       ? 'Sheet pictures are paid for, so this video needs live mode first. It is under Production details, at the bottom of this page.'
       : null;
@@ -291,14 +311,16 @@ function SheetSection({ apiBase, view, character, version, busy, act, note }: {
     act(() => postJson(`${base}/sheet/reject`, { stage }), 'Cleared. You can make new pictures now.', here);
 
   const pick = (image: CastImage) =>
-    act(() => postJson(`${base}/sheet/pick`, { image_id: image.image_id }), 'Main look picked.', here);
+    act(() => postJson(`${base}/sheet/pick`, { image_id: image.image_id }), words.picked, here);
 
   // Locking is permanent, so it keeps the browser's own confirmation dialog.
   const approve = () => {
-    if (!window.confirm(`Approve and lock this look of ${character.name}? A locked look cannot be changed; a new outfit becomes a new version.`)) return;
+    if (!window.confirm(fillWords(words.approveQuestion, { name: character.name }))) return;
     act(
-      () => postJson(`${base}/approve`, { allow_placeholder: view.sheet.dry_run && sheetHasPlaceholders(version) }),
-      `${character.name}'s look is locked.`,
+      () => postJson(`${base}/approve`, {
+        allow_placeholder: view.sheet.dry_run && sheetHasPlaceholders(version, words.roles),
+      }),
+      fillWords(words.approved, { name: character.name }),
       here,
     );
   };
@@ -306,7 +328,8 @@ function SheetSection({ apiBase, view, character, version, busy, act, note }: {
   const relock = async () => {
     if (!window.confirm(`Lock this new sheet of ${character.name}? It replaces the archived pictures in every shot made from now on.`)) return;
     const done = await act(
-      () => postJson(`${base}/relock-sheets`, sheetAdminBody('relock', relockReason, version, view.sheet.dry_run)),
+      () => postJson(`${base}/relock-sheets`,
+        sheetAdminBody('relock', relockReason, version, view.sheet.dry_run, words.roles)),
       `${character.name}'s new sheet is locked. A running episode uses it after you resync its plans at G2.`,
       here,
     );
@@ -328,18 +351,18 @@ function SheetSection({ apiBase, view, character, version, busy, act, note }: {
   return (
     <div className="mt-4 border-t border-gray-200 pt-3" data-testid={`cast-sheet-${character.slug}`}
       data-step={step}>
-      <h4 className="text-sm font-semibold">Character sheet</h4>
+      <h4 className="text-sm font-semibold">{words.title}</h4>
       {reopened && (
         <p className="mb-2 rounded bg-amber-50 p-2 text-sm text-amber-900" data-testid={`cast-reopened-${character.slug}`}>
           {REOPENED_TEXT}
         </p>
       )}
-      <p className="text-sm text-gray-600 mb-2">{SHEET_STEP_TEXT[step]}</p>
+      <p className="text-sm text-gray-600 mb-2">{words.steps[step]}</p>
 
       {reopened && pictures.archived.length > 0 && (
         <div className="mb-3" data-testid={`cast-archived-${character.slug}`}>
           <p className="text-xs font-semibold mb-1">Archived sheet (still used by shots)</p>
-          <SheetGrid images={pictures.archived} />
+          <SheetGrid images={pictures.archived} labels={words.labels} />
         </div>
       )}
 
@@ -352,15 +375,15 @@ function SheetSection({ apiBase, view, character, version, busy, act, note }: {
 
       {pictures.options.length > 0 && step !== 'locked' && (
         <div className="mb-3">
-          <p className="text-xs font-semibold mb-1">Look options</p>
+          <p className="text-xs font-semibold mb-1">{words.options}</p>
           <div className="flex flex-wrap gap-3">
             {pictures.options.map((image, i) => (
               <PictureTile key={image.image_id} image={image} label={`Option ${i + 1}`}>
                 {canEdit && (
                   <ConfirmButton testId={`cast-pick-${image.image_id}`} disabled={busy || step === 'working'} className={plainBtn}
-                    question={pictures.sheet.length > 1 ? 'Use this look instead? The turnaround made from the old one is cleared.' : null}
+                    question={pictures.sheet.length > 1 ? words.pickQuestion : null}
                     confirmLabel="Yes, use it" onConfirm={() => pick(image)}>
-                    Use this look
+                    {words.pick}
                   </ConfirmButton>
                 )}
               </PictureTile>
@@ -374,7 +397,7 @@ function SheetSection({ apiBase, view, character, version, busy, act, note }: {
           <p className="text-xs font-semibold mb-1">
             {reopened ? 'New sheet so far' : version.locked ? 'Locked sheet' : 'Sheet so far'}
           </p>
-          <SheetGrid images={pictures.sheet} />
+          <SheetGrid images={pictures.sheet} labels={words.labels} />
         </div>
       )}
 
@@ -385,7 +408,7 @@ function SheetSection({ apiBase, view, character, version, busy, act, note }: {
       {canEdit && !sheetBlock && step === 'start' && (
         <div className="space-y-2">
           {derived ? (
-            <p className="text-sm">The options keep the locked look of version {version.derived_from_version} and change the outfit only.</p>
+            <p className="text-sm">{fillWords(words.derived, { v: version.derived_from_version ?? '' })}</p>
           ) : (
             <fieldset className="text-sm space-y-1">
               <legend className="text-xs font-semibold mb-1">Make the options from</legend>
@@ -393,7 +416,7 @@ function SheetSection({ apiBase, view, character, version, busy, act, note }: {
                 <input type="radio" name={`source-${character.slug}-${version.version}`} checked={source === 'upload'}
                   disabled={!hasUpload} data-testid={`cast-source-upload-${character.slug}`}
                   onChange={() => { setChosenSource('upload'); setChosenCount(null); setEstimate(null); }} />
-                {hasUpload ? 'My main picture (it stays the reference for the face and design)' : 'My picture (upload one first)'}
+                {hasUpload ? words.fromPicture : 'My picture (upload one first)'}
               </label>
               <label className="flex items-center gap-2">
                 <input type="radio" name={`source-${character.slug}-${version.version}`} checked={source === 'text'}
@@ -431,9 +454,9 @@ function SheetSection({ apiBase, view, character, version, busy, act, note }: {
         <div className="space-y-2">
           <button type="button" disabled={busy || checking} onClick={() => checkPrice({ stage: 'turnaround' })}
             className={plainBtn} data-testid={`cast-check-turnaround-${character.slug}`}>
-            {checking ? 'Checking the price…' : 'Check the price of the turnaround'}
+            {checking ? 'Checking the price…' : words.checkFurther}
           </button>
-          {estimateBox('Make the turnaround')}
+          {estimateBox(words.makeFurther)}
         </div>
       )}
 
@@ -441,11 +464,11 @@ function SheetSection({ apiBase, view, character, version, busy, act, note }: {
         <div className="flex flex-wrap gap-2">
           <button type="button" disabled={busy} onClick={approve} className={`${btn} bg-green-700 text-white`}
             data-testid={`cast-approve-${character.slug}`}>
-            Approve and lock this look
+            {words.approve}
           </button>
           <ConfirmButton disabled={busy} className={plainBtn} confirmLabel="Clear it"
-            question="Clear the turnaround and make it again from the same main look?" onConfirm={() => reject('turnaround')}>
-            Redo the turnaround
+            question={words.redoQuestion} onConfirm={() => reject('turnaround')}>
+            {words.redoFurther}
           </ConfirmButton>
         </div>
       )}
@@ -467,8 +490,8 @@ function SheetSection({ apiBase, view, character, version, busy, act, note }: {
           )}
           {canEdit && (
             <ConfirmButton disabled={busy} className={plainBtn} confirmLabel="Clear it"
-              question="Clear the new turnaround and make it again from the same main look?" onConfirm={() => reject('turnaround')}>
-              Redo the turnaround
+              question={words.redoNewQuestion} onConfirm={() => reject('turnaround')}>
+              {words.redoFurther}
             </ConfirmButton>
           )}
         </div>
@@ -477,7 +500,7 @@ function SheetSection({ apiBase, view, character, version, busy, act, note }: {
       {canEdit && (step === 'turnaround' || step === 'approve' || step === 'relock') && (
         <div className="mt-2">
           <ConfirmButton disabled={busy} className={plainBtn} confirmLabel="Start over"
-            question="Clear the whole sheet (options, main look and turnaround) and start over?" onConfirm={() => reject('all')}>
+            question={words.startOverQuestion} onConfirm={() => reject('all')}>
             Start the sheet over
           </ConfirmButton>
         </div>
@@ -493,12 +516,14 @@ function NewOutfit({ apiBase, character, version, busy, act, onCreated, note }: 
 }) {
   const [label, setLabel] = useState('');
   const [outfit, setOutfit] = useState('');
+  const kind = referenceKind(character);
+  const text = kind ? REFERENCE_TEXT[kind] : null;
   const create = async () => {
     const made = await act(
       () => postJson<{ version: CastVersion }>(`${apiBase}/cast/${character.character_id}/versions`, {
         label: label.trim(), outfit: outfit.trim(), derive_from_version: version.version,
       }),
-      'New outfit added. Make its sheet below.',
+      text ? 'New version added. Make its sheet below.' : 'New outfit added. Make its sheet below.',
       `${character.slug}:outfit`,
     );
     if (made) {
@@ -509,19 +534,21 @@ function NewOutfit({ apiBase, character, version, busy, act, onCreated, note }: 
   };
   return (
     <div className="mt-3 p-3 rounded-lg bg-gray-50">
-      <p className="text-sm font-semibold">New outfit</p>
+      <p className="text-sm font-semibold">{text ? text.newVersion : 'New outfit'}</p>
       <p className="text-xs text-gray-600 mb-2">
-        Made from this locked look (never from scene pictures), so the face and body stay the same.
+        {text ? text.newVersionHint : 'Made from this locked look (never from scene pictures), so the face and body stay the same.'}
       </p>
       <div className="grid sm:grid-cols-2 gap-2">
-        <input value={label} onChange={(e) => setLabel(e.target.value)} maxLength={60} placeholder="Name, e.g. Winter coat"
-          aria-label="Outfit name" className={field} />
+        <input value={label} onChange={(e) => setLabel(e.target.value)} maxLength={60}
+          placeholder={text ? 'Name, e.g. At night' : 'Name, e.g. Winter coat'} aria-label={text ? 'Version name' : 'Outfit name'}
+          className={field} />
         <input value={outfit} onChange={(e) => setOutfit(e.target.value)} maxLength={600}
-          placeholder="The outfit, e.g. a long green wool coat and red boots" aria-label="The outfit" className={field} />
+          placeholder={text ? text.versionPlaceholder : 'The outfit, e.g. a long green wool coat and red boots'}
+          aria-label={text ? 'What changes in this version' : 'The outfit'} className={field} />
       </div>
       <button type="button" onClick={create} disabled={busy || !outfit.trim()} className={`${plainBtn} mt-2`}
         data-testid={`cast-new-outfit-${character.slug}`}>
-        Add the outfit
+        {text ? 'Add the version' : 'Add the outfit'}
       </button>
       <CastMessage note={note} />
     </div>
@@ -538,6 +565,7 @@ function ReviseLock({ apiBase, character, version, busy, act, note }: {
 }) {
   const [open, setOpen] = useState(false);
   const [words, setWords] = useState({ description: '', outfit: '', reason: '' });
+  const reference = referenceKind(character) !== null;
   const revisions = version.lock_revisions ?? [];
   const last = revisions[revisions.length - 1];
   const start = () => {
@@ -570,9 +598,10 @@ function ReviseLock({ apiBase, character, version, busy, act, note }: {
             The sheet pictures stay the same. Every shot with this look gets the new words.
           </p>
           <textarea value={words.description} onChange={(e) => setWords({ ...words, description: e.target.value })}
-            maxLength={600} rows={3} aria-label="What they look like" className={field} />
+            maxLength={600} rows={3} aria-label={reference ? 'What it looks like' : 'What they look like'} className={field} />
           <input value={words.outfit} onChange={(e) => setWords({ ...words, outfit: e.target.value })} maxLength={600}
-            placeholder="The outfit" aria-label="The outfit" className={field} />
+            placeholder={reference ? 'Details of this version' : 'The outfit'}
+            aria-label={reference ? 'Details of this version' : 'The outfit'} className={field} />
           <input value={words.reason} onChange={(e) => setWords({ ...words, reason: e.target.value })} maxLength={300}
             placeholder="Why, e.g. approved by the director" aria-label="Why the words change" className={field} />
           <div className="flex gap-2">
@@ -684,6 +713,47 @@ function BodyChoice({ value, choices, onChange, testId, className = '' }: {
   );
 }
 
+/** A version's uploaded pictures, the main one first; before the lock they can be made main or removed. */
+function UploadedPictures({ base, version, uploads, title, canEdit, busy, act, here }: {
+  base: string; version: CastVersion; uploads: CastImage[]; title: string; canEdit: boolean; busy: boolean; act: Act;
+  here: string;
+}) {
+  if (uploads.length === 0) return null;
+  return (
+    <div className="mt-3">
+      <p className="mb-1 text-[12px] font-extrabold">{title}</p>
+      <div className="flex flex-wrap gap-3">
+        {uploads.map((image) => (
+          <PictureTile key={image.image_id} image={image} label={image.is_primary ? 'Main picture' : 'Picture'}>
+            {canEdit && !version.locked && !image.is_primary && (
+              <button type="button" disabled={busy} className={plainBtn}
+                onClick={() => act(() => postJson(`${base}/versions/${version.version}/images/${image.image_id}/primary`, {}), 'Main picture changed.', here)}>
+                Make main
+              </button>
+            )}
+            {canEdit && !version.locked && (
+              <ConfirmButton disabled={busy} className={plainBtn} question="Remove this picture?" confirmLabel="Remove it"
+                onConfirm={() => act(() => postJson(`${base}/versions/${version.version}/images/${image.image_id}/delete`, {}), 'Picture removed.', here)}>
+                Remove
+              </ConfirmButton>
+            )}
+          </PictureTile>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** Where a card's result line shows: by the part it came from while that part is on screen, else at the card's foot. */
+function cardNotes(note: CastNote | null, here: string, shown: Record<string, boolean>) {
+  const spot = note?.where.startsWith(`${here}:`) ? note.where.slice(here.length + 1) : null;
+  const inPlace = spot !== null && Boolean(shown[spot]);
+  return {
+    noteFor: (part: string) => (inPlace && spot === part ? note : null),
+    cardNote: note && (note.where === here || (spot !== null && !inPlace)) ? note : null,
+  };
+}
+
 function CharacterCard({ apiBase, view, character, colour, index, busy, act, note, universe, badge, extra, bodies }: {
   apiBase: string; view: CastView; character: CastCharacter; colour: CastColour; index: number; busy: boolean; act: Act;
   note: CastNote | null; universe: UniverseCast | null; badge?: CastPanelProps['badge']; extra?: CastPanelProps['extra'];
@@ -711,12 +781,9 @@ function CharacterCard({ apiBase, view, character, colour, index, busy, act, not
   const outfitShown = canEdit && version.locked && !universe;
   const reviseShown = Boolean(view.can_revise_locks) && version.locked && !universe;
   const replaceShown = reviseShown;
-  // A result shows by the part of the card it came from while that part is on screen, else at the card's foot.
-  const spot = note?.where.startsWith(`${here}:`) ? note.where.slice(here.length + 1) : null;
-  const inPlace = (spot === 'upload' && uploadShown) || spot === 'sheet' || (spot === 'outfit' && outfitShown)
-    || (spot === 'revise' && reviseShown) || (spot === 'replace' && replaceShown);
-  const noteFor = (part: string) => (inPlace && spot === part ? note : null);
-  const cardNote = note && (note.where === here || (spot !== null && !inPlace)) ? note : null;
+  const { noteFor, cardNote } = cardNotes(note, here, {
+    upload: uploadShown, sheet: true, outfit: outfitShown, revise: reviseShown, replace: replaceShown,
+  });
   const face = pictures.uploads.find((image) => image.is_primary) ?? pictures.uploads[0] ?? sheetInUse(version)[0] ?? null;
   return (
     <PlayfulCharacterCard testId={`cast-character-${character.slug}`} colour={colour} name={character.name}
@@ -793,29 +860,8 @@ function CharacterCard({ apiBase, view, character, colour, index, busy, act, not
       )}
       {version.outfit && <p className="mt-2 text-[12px] text-ink-soft">Outfit: {version.outfit}</p>}
 
-      {pictures.uploads.length > 0 && (
-        <div className="mt-3">
-          <p className="mb-1 text-[12px] font-extrabold">Your pictures</p>
-          <div className="flex flex-wrap gap-3">
-            {pictures.uploads.map((image) => (
-              <PictureTile key={image.image_id} image={image} label={image.is_primary ? 'Main picture' : 'Picture'}>
-                {canEdit && !version.locked && !image.is_primary && (
-                  <button type="button" disabled={busy} className={plainBtn}
-                    onClick={() => act(() => postJson(`${base}/versions/${version.version}/images/${image.image_id}/primary`, {}), 'Main picture changed.', here)}>
-                    Make main
-                  </button>
-                )}
-                {canEdit && !version.locked && (
-                  <ConfirmButton disabled={busy} className={plainBtn} question="Remove this picture?" confirmLabel="Remove it"
-                    onConfirm={() => act(() => postJson(`${base}/versions/${version.version}/images/${image.image_id}/delete`, {}), 'Picture removed.', here)}>
-                    Remove
-                  </ConfirmButton>
-                )}
-              </PictureTile>
-            ))}
-          </div>
-        </div>
-      )}
+      <UploadedPictures base={base} version={version} uploads={pictures.uploads} title="Your pictures" canEdit={canEdit}
+        busy={busy} act={act} here={here} />
 
       {uploadShown && (
         <PictureUpload apiBase={apiBase} character={character} version={version} view={view} busy={busy} act={act}
@@ -957,6 +1003,315 @@ function AddCharacter({ apiBase, view, busy, act, note, bodies }: {
   );
 }
 
+/** Who may wear an outfit: anyone in the cast, or only the character it is linked to. */
+function WearerChoice({ value, characters, onChange, testId, className = '' }: {
+  value: string; characters: CastCharacter[]; onChange: (value: string) => void; testId: string; className?: string;
+}) {
+  return (
+    <select value={value} onChange={(e) => onChange(e.target.value)} aria-label="Who wears it" data-testid={testId}
+      className={`${field} ${className}`}>
+      <option value="">Anyone in the cast</option>
+      {characters.map((c) => <option key={c.character_id} value={c.character_id}>Only {c.name}</option>)}
+    </select>
+  );
+}
+
+function referenceText(reference: CastCharacter) {
+  return { name: reference.name, description: reference.description, wearer_id: reference.wearer_id ?? '' };
+}
+
+/**
+ * A place or an outfit of the cast library: its words, photos, versions and sheet, made, picked, locked,
+ * revised and reopened as a character's are (the same routes under /cast/{id}, the same checkout and
+ * admin-only rules); its name, description and an outfit's wearer change under /references/{kind}/{id}.
+ */
+function ReferenceCard({ apiBase, view, reference, kind, colour, busy, act, note }: {
+  apiBase: string; view: CastView; reference: CastCharacter; kind: ReferenceKind; colour: CastColour; busy: boolean;
+  act: Act; note: CastNote | null;
+}) {
+  const canEdit = view.can_edit;
+  const [versionNo, setVersionNo] = useState(reference.default_version);
+  const version = reference.versions.find((v) => v.version === versionNo) ?? reference.versions[0];
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState(referenceText(reference));
+  const words = sheetWords(kind, view);
+  const pictures = versionPictures(version, words.roles);
+  const base = `${apiBase}/cast/${reference.character_id}`;
+  const anyLocked = reference.versions.some((v) => v.locked);
+  const here = reference.slug;
+  const wearer = view.characters.find((c) => c.character_id === reference.wearer_id) ?? null;
+
+  const save = async () => {
+    const body = {
+      name: text.name.trim(), description: text.description.trim(),
+      ...(kind === 'outfit' ? { wearer_id: text.wearer_id || null } : {}),
+    };
+    const saved = await act(() => postJson(`${apiBase}/references/${kind}/${reference.character_id}`, body), 'Saved.', here);
+    if (saved !== null) setEditing(false);
+  };
+
+  const remove = () => act(() => postJson(`${base}/delete`, { force: false }), `${reference.name} removed.`, here);
+
+  if (!version) return null;
+  const uploadShown = canEdit && !version.locked && pictures.uploads.length < view.limits.max_uploads_per_version;
+  const versionShown = canEdit && version.locked;
+  const adminShown = Boolean(view.can_revise_locks) && version.locked;
+  const { noteFor, cardNote } = cardNotes(note, here, {
+    upload: uploadShown, sheet: true, outfit: versionShown, revise: adminShown, replace: adminShown,
+  });
+  const face = pictures.uploads.find((image) => image.is_primary) ?? pictures.uploads[0]
+    ?? sheetInUse(version, words.roles)[0] ?? null;
+  return (
+    <PlayfulCharacterCard testId={`cast-${kind}-${reference.slug}`} colour={colour} name={reference.name}
+      picture={face ? { src: `${API_URL}${face.thumb_url}`, alt: '' } : null}
+      needsYou={canEdit && !anyLocked}
+      title={(
+        <>
+          <h3 className="break-words text-[19px]">{reference.name}</h3>
+          <p className="text-[12.5px] font-bold text-ink-soft" data-testid={`cast-kind-${reference.slug}`}>
+            {kind === 'place' ? 'Place' : wearer ? `Outfit worn only by ${wearer.name}` : 'Outfit anyone may wear'}
+          </p>
+        </>
+      )}>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        {version.locked ? (
+          <span className="pf-chip pf-chip-lock" data-testid={`cast-locked-${reference.slug}`}>
+            {version.sheet_reopen ? 'Locked · new sheet being made' : 'Locked'}
+          </span>
+        ) : (
+          <span className="pf-chip pf-chip-open">Not locked yet</span>
+        )}
+        <span className="text-[11.5px] text-ink-soft">Id in the shot plan: <code>{reference.slug}</code></span>
+      </div>
+
+      {editing ? (
+        <div className="mt-3 space-y-2">
+          <input value={text.name} onChange={(e) => setText({ ...text, name: e.target.value })} maxLength={60}
+            aria-label="Name" className={field} />
+          <textarea value={text.description} onChange={(e) => setText({ ...text, description: e.target.value })}
+            maxLength={600} rows={3} aria-label="What it looks like" placeholder={REFERENCE_TEXT[kind].describe}
+            className={field} />
+          {kind === 'outfit' && (
+            <WearerChoice value={text.wearer_id} characters={view.characters} testId={`cast-wearer-${here}`}
+              onChange={(wearer_id) => setText({ ...text, wearer_id })} />
+          )}
+          {anyLocked && (
+            <p className="text-[12px] text-ink-soft">Locked versions keep the description and pictures they were locked with.</p>
+          )}
+          <div className="flex gap-2">
+            <button type="button" onClick={save} disabled={busy || !text.name.trim()} className={darkBtn}>Save</button>
+            <button type="button" onClick={() => setEditing(false)} disabled={busy} className={plainBtn}>Cancel</button>
+          </div>
+        </div>
+      ) : (
+        <p className="mt-2 text-[13.5px]">
+          {reference.description || (
+            <span className="text-ink-soft">No description yet. Say how it looks so every shot gets it right.</span>
+          )}
+        </p>
+      )}
+      {version.locked && (
+        <p className="mt-1 text-[12px] text-ink-soft">Used in every shot that names it: &ldquo;{version.clause}&rdquo;</p>
+      )}
+
+      {reference.versions.length > 1 && (
+        <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Versions">
+          {reference.versions.map((v) => (
+            <button key={v.version} type="button" aria-pressed={v.version === version.version}
+              onClick={() => setVersionNo(v.version)}
+              className={`pf-chip min-h-9 cursor-pointer ${v.version === version.version ? 'bg-green-deep text-white' : 'bg-mist text-ink-soft'}`}>
+              {v.label || `Version ${v.version}`}{v.locked ? ' · locked' : ''}
+            </button>
+          ))}
+        </div>
+      )}
+      {version.outfit && <p className="mt-2 text-[12px] text-ink-soft">This version: {version.outfit}</p>}
+
+      <UploadedPictures base={base} version={version} uploads={pictures.uploads} title="Your photos" canEdit={canEdit}
+        busy={busy} act={act} here={here} />
+
+      {uploadShown && (
+        <PictureUpload apiBase={apiBase} character={reference} version={version} view={view} busy={busy} act={act}
+          note={noteFor('upload')} />
+      )}
+
+      <SheetSection key={`${reference.character_id}-${version.version}`} apiBase={apiBase} view={view}
+        character={reference} version={version} busy={busy} act={act} note={noteFor('sheet')} />
+
+      {versionShown && (
+        <NewOutfit apiBase={apiBase} character={reference} version={version} busy={busy} act={act}
+          onCreated={setVersionNo} note={noteFor('outfit')} />
+      )}
+
+      {adminShown && (
+        <ReviseLock key={`${reference.character_id}-${version.version}-revise`} apiBase={apiBase} character={reference}
+          version={version} busy={busy} act={act} note={noteFor('revise')} />
+      )}
+
+      {adminShown && (
+        <ReplaceSheet key={`${reference.character_id}-${version.version}-replace`} apiBase={apiBase}
+          character={reference} version={version} busy={busy} act={act} note={noteFor('replace')} />
+      )}
+
+      {canEdit && !editing && (
+        <div className="mt-4 flex flex-wrap gap-2">
+          <button type="button" onClick={() => {
+            setText(referenceText(reference));
+            setEditing(true);
+          }} disabled={busy} className={plainBtn} data-testid={`cast-edit-${here}`}>
+            {kind === 'outfit' ? 'Edit name, description and wearer' : 'Edit name and description'}
+          </button>
+          <ConfirmButton disabled={busy} className={`${plainBtn} !text-coral-ink`} confirmLabel="Remove"
+            question={`Remove ${reference.name} and all its pictures from the cast library?`} onConfirm={remove}>
+            Remove from the cast library
+          </ConfirmButton>
+        </div>
+      )}
+      <CastMessage note={cardNote} />
+    </PlayfulCharacterCard>
+  );
+}
+
+/**
+ * Add a place or an outfit: name, description, an outfit's wearer and an optional photo (with the same
+ * checks and rights questions as a picture upload), in one step.
+ */
+function AddReference({ apiBase, view, kind, busy, act, note }: {
+  apiBase: string; view: CastView; kind: ReferenceKind; busy: boolean; act: Act; note: CastNote | null;
+}) {
+  const empty = { name: '', description: '', wearer_id: '' };
+  const [form, setForm] = useState(empty);
+  const [file, setFile] = useState<File | null>(null);
+  const [rights, setRights] = useState<RightsAnswers>(emptyRights());
+  const [inputKey, setInputKey] = useState(0);
+  const text = REFERENCE_TEXT[kind];
+  const limits = view.limits;
+  const name = form.name.trim();
+  const size = usePictureCheck(file, limits);
+  const fileIssue = file ? (pictureProblem(file, limits.max_upload_bytes) ?? size.problem) : null;
+  const issue = addReferenceProblem(kind, name, file, rights, limits.max_upload_bytes) ?? (file ? size.problem : null);
+  const where = `add-${kind}`;
+  const id = `cast-add-${kind}`;
+
+  const added = (result: unknown) => {
+    if (result === null) return;
+    setForm(empty);
+    setFile(null);
+    setRights(emptyRights());
+    setInputKey((k) => k + 1);
+  };
+  const add = async () => {
+    if (issue) return;
+    if (file) {
+      const body = new FormData();
+      body.append('image_file', file);
+      for (const [key, value] of referencePictureFields(form, rights)) body.append(key, value);
+      added(await act(() => apiFetch(`${apiBase}/references/${kind}/with-picture`, { method: 'POST', body }),
+        `${name} added with its photo.`, where));
+      return;
+    }
+    added(await act(() => postJson(`${apiBase}/references/${kind}`, {
+      name, description: form.description.trim(), ...(form.wearer_id ? { wearer_id: form.wearer_id } : {}),
+    }), `${name} added.`, where));
+  };
+  return (
+    <div data-testid={id} className="mt-4 rounded-lg border border-dashed border-gray-300 p-4">
+      <h3 className="mb-1 text-sm font-semibold">{text.add}</h3>
+      <div className="grid gap-2 sm:grid-cols-2">
+        <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} maxLength={60}
+          placeholder={text.namePlaceholder} aria-label="Name" className={field} data-testid={`${id}-name`} />
+        {kind === 'outfit' && (
+          <WearerChoice value={form.wearer_id} characters={view.characters} testId={`${id}-wearer`}
+            onChange={(wearer_id) => setForm({ ...form, wearer_id })} />
+        )}
+      </div>
+      <textarea value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })}
+        maxLength={600} rows={3} aria-label="What it looks like" placeholder={text.describe}
+        className={`${field} mt-2`} data-testid={`${id}-description`} />
+      <label htmlFor={`${id}-file`} className="mt-3 block text-sm font-medium">Photo (optional)</label>
+      <p id={`${id}-file-hint`} className="mb-1 text-xs text-gray-600">{pictureHint(limits)} {text.photoHint}</p>
+      <input id={`${id}-file`} key={inputKey} type="file" accept={PICTURE_ACCEPT}
+        onChange={(e) => setFile(e.target.files?.[0] ?? null)} aria-describedby={`${id}-file-hint`}
+        className={`max-w-full rounded text-sm ${focusRing}`} data-testid={`${id}-file`} />
+      {fileIssue && <p className="mt-1 text-xs text-red-700">{fileIssue}</p>}
+      {!fileIssue && <SizeNote text={size.note} testId={`${id}-size-note`} className="mt-1" />}
+      {file && (
+        <RightsQuestions rights={rights} onChange={setRights} group={`rights-${id}`} testId={(what) => `${id}-${what}`} />
+      )}
+      {(file || name) && !fileIssue && issue && (
+        <p className="mt-2 text-xs text-amber-800" data-testid={`${id}-problem`}>{issue}</p>
+      )}
+      <button type="button" onClick={add} disabled={busy || Boolean(issue)} className={`${darkBtn} mt-3`}
+        data-testid={`${id}-button`}>
+        {file ? `Add the ${text.one} with its photo` : `Add the ${text.one}`}
+      </button>
+      <CastMessage note={note} />
+    </div>
+  );
+}
+
+/** The cast library's tabs (WAI-ARIA tabs: arrow keys, Home and End move between them). */
+function LibraryTabs({ tab, onTab, counts }: {
+  tab: LibraryTab; onTab: (tab: LibraryTab) => void; counts: Record<LibraryTab, number>;
+}) {
+  const buttons = useRef<Partial<Record<LibraryTab, HTMLButtonElement | null>>>({});
+  const move = (e: KeyboardEvent<HTMLButtonElement>, i: number) => {
+    const n = LIBRARY_TABS.length;
+    const next = e.key === 'ArrowRight' ? (i + 1) % n : e.key === 'ArrowLeft' ? (i + n - 1) % n
+      : e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : null;
+    if (next === null) return;
+    e.preventDefault();
+    const id = LIBRARY_TABS[next].id;
+    onTab(id);
+    buttons.current[id]?.focus();
+  };
+  return (
+    <div role="tablist" aria-label="Cast library" className="mb-4 flex flex-wrap gap-2" data-testid="cast-tabs">
+      {LIBRARY_TABS.map((t, i) => (
+        <button key={t.id} type="button" role="tab" id={`cast-tab-${t.id}`} aria-selected={tab === t.id}
+          aria-controls="cast-tabpanel" tabIndex={tab === t.id ? 0 : -1} data-testid={`cast-tab-${t.id}`}
+          ref={(el) => { buttons.current[t.id] = el; }} onClick={() => onTab(t.id)} onKeyDown={(e) => move(e, i)}
+          className={`pf-chip min-h-10 cursor-pointer px-4 ${tab === t.id ? 'bg-green-deep text-white' : 'bg-mist text-ink-soft'} ${focusRing}`}>
+          {t.label}
+          <span className="ml-1.5 opacity-80">{counts[t.id]}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** A Places or Outfits tab: its entries' cards and the add form. */
+function ReferenceLibrary({ apiBase, view, kind, busy, act, noteOf, addNote }: {
+  apiBase: string; view: CastView; kind: ReferenceKind; busy: boolean; act: Act;
+  noteOf: (slug: string) => CastNote | null; addNote: CastNote | null;
+}) {
+  const entries = referencesOf(view, kind);
+  return (
+    <>
+      <p className="mb-4 text-[13.5px] text-ink-soft">{REFERENCE_TEXT[kind].intro}</p>
+      {view.sheet.reference_sheets_error && (
+        <p className="mb-3 text-[12px] font-bold text-coral-ink" data-testid={`cast-${kind}-sheets-error`}>
+          The views of this show&apos;s {REFERENCE_TEXT[kind].one} sheets could not be read. An admin can check the
+          show profile.
+        </p>
+      )}
+      {entries.length === 0 ? (
+        <p className="text-[13.5px] text-ink-soft">{REFERENCE_TEXT[kind].empty}</p>
+      ) : (
+        <div className="grid items-start gap-5 sm:grid-cols-2">
+          {entries.map((r, i) => (
+            <ReferenceCard key={r.character_id} apiBase={apiBase} view={view} reference={r} kind={kind}
+              colour={castColourAt(i)} busy={busy} act={act} note={noteOf(r.slug)} />
+          ))}
+        </div>
+      )}
+      {referenceAddForm(view, kind).shown && (
+        <AddReference apiBase={apiBase} view={view} kind={kind} busy={busy} act={act} note={addNote} />
+      )}
+    </>
+  );
+}
+
 function SeriesControl({ episodeId, apiBase, view, busy, act, note }: {
   episodeId: string; apiBase: string; view: CastView; busy: boolean; act: Act; note: CastNote | null;
 }) {
@@ -1041,6 +1396,9 @@ function ShotCast({ apiBase, view, busy, act, note }: {
   const shots = view.shots.shots;
   const changes = shotCastChanges(shots, picks, allowText);
   const byslug = Object.fromEntries(view.characters.map((c) => [c.slug, c]));
+  const outfits = view.outfits ?? [];
+  const outfitName = Object.fromEntries(outfits.map((o) => [o.slug, o.name]));
+  const outfitLocked = (o: CastCharacter) => o.versions.some((v) => v.version === o.default_version && v.locked);
 
   const save = async () => {
     if (!changes) return;
@@ -1055,8 +1413,9 @@ function ShotCast({ apiBase, view, busy, act, note }: {
     <div className="mt-6 border-t border-gray-200 pt-4" data-testid="cast-shots">
       <h3 className="text-base font-semibold mb-1">Who is in each shot</h3>
       <p className="text-sm text-gray-600 mb-3">
-        Pick who appears in each shot. Their description and pictures are added to that shot automatically, and
-        pictures never get captions, speech bubbles or lettering unless you allow words for that shot.
+        Pick who appears in each shot{outfits.length > 0 ? ', and the outfit they wear when it is not their usual one' : ''}.
+        Their description and pictures are added to that shot automatically, and pictures never get captions, speech
+        bubbles or lettering unless you allow words for that shot. Pick each shot&apos;s place in the shot plan.
       </p>
       {view.shots.error && <p className="text-sm text-red-700">{view.shots.error}</p>}
       {!view.shots.uploaded && <p className="text-sm text-gray-600">Upload this video&apos;s shots first; then choose who is in each one here.</p>}
@@ -1108,6 +1467,33 @@ function ShotCast({ apiBase, view, busy, act, note }: {
                         {c.versions.map((v) => (
                           <option key={v.version} value={v.version}>{v.label || `Version ${v.version}`}{v.locked ? ' (locked)' : ''}</option>
                         ))}
+                      </select>
+                    </label>
+                  );
+                })}
+                {current.map((p) => {
+                  const c = byslug[p.character];
+                  const choices = outfitChoices(outfits, c);
+                  if (!c || (choices.length === 0 && !p.outfit)) return null;
+                  const missing = p.outfit && !choices.some((o) => o.slug === p.outfit);
+                  return (
+                    <label key={`${p.character}-outfit`} className="mt-2 flex items-center gap-2 text-xs">
+                      {c.name}&apos;s outfit
+                      <select value={p.outfit ?? ''} disabled={busy || !view.can_edit}
+                        onChange={(e) => update(setCastOutfit(current, p.character, e.target.value || null))}
+                        className="px-2 py-1 border border-gray-300 rounded bg-white"
+                        data-testid={`cast-shot-outfit-${shot.shot_id}-${p.character}`}>
+                        <option value="">the clothes of their look</option>
+                        {choices.map((o) => (
+                          <option key={o.slug} value={o.slug}>{o.name}{outfitLocked(o) ? ' (locked)' : ''}</option>
+                        ))}
+                        {missing && (
+                          <option value={p.outfit}>
+                            {outfitName[p.outfit ?? '']
+                              ? `${outfitName[p.outfit ?? '']} (linked to someone else)`
+                              : `${p.outfit} (no longer in the cast library)`}
+                          </option>
+                        )}
                       </select>
                     </label>
                   );
@@ -1241,7 +1627,10 @@ export default function CastPanel({ episodeId = '', apiBase, universe = null, ba
     };
   }, [episodeId, inUniverse]);
 
-  const working = !inUniverse && anyActiveJobs(view?.characters);
+  const [tab, setTab] = useState<LibraryTab>('characters');
+  const working = !inUniverse && anyActiveJobs([
+    ...(view?.characters ?? []), ...(view?.places ?? []), ...(view?.outfits ?? []),
+  ]);
   useEffect(() => {
     if (!working) return;
     const timer = setInterval(load, 4000);
@@ -1277,17 +1666,41 @@ export default function CastPanel({ episodeId = '', apiBase, universe = null, ba
   const ofCharacter = (slug: string) =>
     message && (message.where === slug || message.where.startsWith(`${slug}:`)) ? message : null;
   const addShown = addForm(view).shown;
+  // The Universe page shows its characters only; an episode's cast library has a tab for each kind.
+  const kind: ReferenceKind | null = universe ? null : tab === 'places' ? 'place' : tab === 'outfits' ? 'outfit' : null;
+  const onScreen = kind ? referencesOf(view, kind) : view.characters;
   const owner = message?.where.split(':')[0];
   const placed = Boolean(message) && (
-    view.characters.some((c) => c.slug === owner)
-    || (message?.where === 'add' && addShown) || message?.where === 'shots' || message?.where === 'series');
+    onScreen.some((c) => c.slug === owner)
+    || (!kind && message?.where === 'add' && addShown)
+    || (kind !== null && message?.where === `add-${kind}` && referenceAddForm(view, kind).shown)
+    || message?.where === 'shots' || message?.where === 'series');
+  const characters = (
+    <>
+      {view.characters.length === 0 ? (
+        <p className="text-[13.5px] text-ink-soft">No one in the cast yet.</p>
+      ) : (
+        <div className={`grid items-start gap-5 sm:grid-cols-2 ${universe ? 'xl:grid-cols-3' : ''}`}>
+          {view.characters.map((c, i) => (
+            <CharacterCard key={c.character_id} apiBase={base} view={view} character={c}
+              colour={colours[c.slug] ?? castColourAt(i)} index={i} busy={busy} act={act}
+              note={ofCharacter(c.slug)} universe={universe} badge={badge} extra={extra} bodies={bodies} />
+          ))}
+        </div>
+      )}
+      {addShown && (
+        <AddCharacter apiBase={base} view={view} busy={busy} act={act} bodies={bodies}
+          note={placed && message?.where === 'add' ? message : null} />
+      )}
+    </>
+  );
   return (
     <div className={universe ? 'min-w-0' : card} data-testid="cast-panel">
       <h2 className="mb-1 text-[24px]">{universe ? 'Characters' : 'Cast'}</h2>
       <p className="mb-4 text-[13.5px] text-ink-soft">
         {universe
           ? 'The characters of this Universe. Describe each one and add a picture; every episode in the Universe uses them, with the look locked once from an episode.'
-          : 'The characters in this video. Describe each one and add a picture, then lock their look with a character sheet so they look the same in every shot.'}
+          : 'The characters, places and outfits of this video. Describe each one and add a picture, then lock its look with a sheet so it stays the same in every shot.'}
       </p>
       <p role="status" aria-live="polite" className="sr-only">{message?.text ?? ''}</p>
       {!placed && <CastMessage note={message} />}
@@ -1304,23 +1717,22 @@ export default function CastPanel({ episodeId = '', apiBase, universe = null, ba
       )}
       {!universe && view.sheet.dry_run && (
         <p className="mb-4 text-[12px] text-ink-soft">
-          Preview mode: character sheets use free stand-in pictures, so you can try every step at no cost.
+          Preview mode: sheets use free stand-in pictures, so you can try every step at no cost.
         </p>
       )}
-      {view.characters.length === 0 ? (
-        <p className="text-[13.5px] text-ink-soft">No one in the cast yet.</p>
-      ) : (
-        <div className={`grid items-start gap-5 sm:grid-cols-2 ${universe ? 'xl:grid-cols-3' : ''}`}>
-          {view.characters.map((c, i) => (
-            <CharacterCard key={c.character_id} apiBase={base} view={view} character={c}
-              colour={colours[c.slug] ?? castColourAt(i)} index={i} busy={busy} act={act}
-              note={ofCharacter(c.slug)} universe={universe} badge={badge} extra={extra} bodies={bodies} />
-          ))}
-        </div>
-      )}
-      {addShown && (
-        <AddCharacter apiBase={base} view={view} busy={busy} act={act} bodies={bodies}
-          note={placed && message?.where === 'add' ? message : null} />
+      {universe ? characters : (
+        <>
+          <LibraryTabs tab={tab} onTab={setTab} counts={{
+            characters: view.characters.length, places: referencesOf(view, 'place').length,
+            outfits: referencesOf(view, 'outfit').length,
+          }} />
+          <div role="tabpanel" id="cast-tabpanel" aria-labelledby={`cast-tab-${tab}`} data-testid={`cast-tabpanel-${tab}`}>
+            {kind ? (
+              <ReferenceLibrary apiBase={base} view={view} kind={kind} busy={busy} act={act} noteOf={ofCharacter}
+                addNote={placed && message?.where === `add-${kind}` ? message : null} />
+            ) : characters}
+          </div>
+        </>
       )}
       {!universe && (
         <ShotCast apiBase={base} view={view} busy={busy} act={act}

@@ -54,7 +54,25 @@ export interface PropsView {
   can_edit: boolean;
 }
 
-export type CastEntry = string | { character: string; version?: number | null };
+export type CastEntry = string | {
+  character: string;
+  version?: number | null;
+  /** The outfit of the cast library the character wears in the shot, and which of its versions. */
+  outfit?: string | null;
+  outfit_version?: number | null;
+};
+
+/** A place or an outfit of the cast library to pick in the shot plan. */
+export interface ShotPlanReference {
+  slug: string;
+  name: string;
+  role: string | null;
+  thumb_url: string | null;
+  kind: 'place' | 'outfit';
+  wearer_id: string | null;
+  locked: boolean;
+  versions: number[];
+}
 
 export interface ShotPlanEdit {
   id: number;
@@ -95,9 +113,11 @@ export interface ShotPlanView {
   prompts_hidden: boolean;
   can_edit: boolean;
   uploaded: boolean;
-  characters: { slug: string; name: string; role: string | null; thumb_url: string | null }[];
+  characters: { character_id: string; slug: string; name: string; role: string | null; thumb_url: string | null }[];
   props: { prop_id: string; slug: string; kind: PropKind; name: string; description: string; photos: number;
     thumb_url: string | null }[];
+  places?: ShotPlanReference[];
+  outfits?: ShotPlanReference[];
   shots: ShotPlanShot[];
   errors: string[];
   notes: string[];
@@ -135,6 +155,8 @@ export function castSlug(entry: CastEntry): string;
 export function shotDraft(shot: ShotPlanShot): ShotDraft;
 export function togglePick(list: string[], slug: string, max?: number): string[];
 export function toggleCastEntry(entries: CastEntry[], slug: string, max?: number): CastEntry[];
+export function entryOutfit(entry: CastEntry): string;
+export function setEntryOutfit(entries: CastEntry[], slug: string, outfit: string): CastEntry[];
 export function draftValue<K extends keyof ShotDraft>(shot: ShotPlanShot, draft: Partial<ShotDraft> | undefined,
   field: K): ShotDraft[K];
 export function shotChanges(shot: ShotPlanShot, draft: Partial<ShotDraft> | undefined): ShotChanges;
