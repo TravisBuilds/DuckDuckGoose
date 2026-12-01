@@ -74,7 +74,7 @@ async def test_behind_the_app_wide_guard_the_routes_refuse_a_caller_that_is_not_
                 "relock-sheets": "Only an admin can lock the new sheets of a locked look",
                 "cancel-reopen-sheets": "Only an admin can restore the archived sheets of a locked look"}
     answers = {route: admin.post(f"{url}/{route}", json=WHY) for route in refusals}
-    assert {route: (r.status_code, r.json()["detail"]) for route, r in answers.items()} == {
+    assert {route: (r.status_code, r.json().get("detail")) for route, r in answers.items()} == {
         route: (403, refusal) for route, refusal in refusals.items()}
     assert cast_store.get_version(pip["character_id"], 1)["sheet_reopen"] is False
 
