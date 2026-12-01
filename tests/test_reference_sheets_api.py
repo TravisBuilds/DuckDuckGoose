@@ -109,8 +109,22 @@ async def test_places_and_outfits_follow_the_cast_library_rules(studio):  # noqa
     assert owner.post(f"{_refs('place')}/{suit['character_id']}", json={"name": "x"}).status_code == 404
     res = owner.post(_refs("outfit"), json={"name": "Coat", "wearer_id": harbour["character_id"]})
     assert res.status_code == 400 and "same cast" in res.json()["detail"]
+    res = owner.post(_refs("place"), json={"name": "Dock", "wearer_id": pip["character_id"]})
+    assert res.status_code == 400 and "Only an outfit" in res.json()["detail"]
     res = owner.post(_refs("place"), json={"name": "Pip", "slug": "pip"})
     assert res.status_code == 409 and "A character with the id 'pip'" in res.json()["detail"]
+
+
+async def test_a_kind_at_its_limit_refuses_one_more(studio, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(cast_store, "MAX_REFERENCES_PER_KIND", 1)
+    owner = _client(studio, "owner")
+    _add(owner, "place", "Harbour")
+    res = owner.post(_refs("place"), json={"name": "Dock"})
+    assert res.status_code == 409 and "already has 1 places (the limit is 1)" in res.json()["detail"]
+    res = _add_with_photo(owner, "place", "Dock")
+    assert res.status_code == 409 and "already has 1 places" in res.json()["detail"]
+    assert _add(owner, "outfit", "Gala suit")["kind"] == "outfit"
+    assert [p["slug"] for p in owner.get(_base()).json()["places"]] == ["harbour"]
 
 
 async def test_a_series_library_s_places_need_the_series_owner(studio):  # noqa: F811
@@ -208,6 +222,9 @@ async def test_only_an_admin_reopens_and_relocks_a_place_sheet(studio):  # noqa:
     version = owner.get(_base()).json()["places"][0]["versions"][0]
     option = next(i for i in version["images"] if i["role"] == cast_store.OPTION_ROLE and i["status"] == "active")
     assert owner.post(f"{url}/sheet/pick", json={"image_id": option["image_id"]}).status_code == 200
+    res = admin.post(f"{url}/relock-sheets", json={**why, "allow_placeholder": True})
+    assert res.status_code == 409 and res.json()["detail"] == (
+        "The new sheet is not complete yet: medium view, detail view, other time view")
     estimate = owner.post(f"{url}/sheet/estimate", json={"stage": "turnaround"}).json()
     assert owner.post(f"{url}/sheet/generate", json={"stage": "turnaround", "approved_total_usd_micros":
                                                      estimate["total_usd_micros"]}).status_code == 200
