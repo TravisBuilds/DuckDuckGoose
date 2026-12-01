@@ -5579,6 +5579,42 @@ test_mutation 822 "cast entries: an outfit's version is kept" \
     "tests/test_reference_sheets.py::test_cast_entries_parse_an_outfit_only_with_its_keys" \
     sed -i '/^def _parse_wear(/,/^    return wear$/ s/^        wear\["outfit_version"\] = outfit_version$/        pass  # MUTATED/'
 
+# 823: the smoke test's generation probe (smoke-...) has a job type the watchdog and reconciler settle
+test_mutation 823 "reconciler: a smoke probe job has a type" \
+    "hfvg/activities/reconcile.py" \
+    "tests/test_reconciler.py::TestJobIdPrefixes::test_watchdog_routes_a_stalled_smoke_probe_and_skips_an_unknown_job" \
+    sed -i 's/^    if job_id\.startswith("smoke-"):$/    if False:  # MUTATED/'
+
+# 824: a job id with an unknown prefix is logged and skipped, never fails the whole watchdog pass
+test_mutation 824 "stall watchdog: an unknown job id is skipped, the pass goes on" \
+    "hfvg/activities/reconcile.py" \
+    "tests/test_reconciler.py::TestJobIdPrefixes::test_watchdog_routes_a_stalled_smoke_probe_and_skips_an_unknown_job" \
+    sed -i '/^def known_job_type(/,/^        return None$/ s/^        return None$/        raise  # MUTATED/'
+
+# 825: the reconciler's work list skips a job id with an unknown prefix instead of failing
+test_mutation 825 "reconciler: an unknown job id is skipped in the work list" \
+    "hfvg/activities/reconcile.py" \
+    "tests/test_reconciler.py::TestJobIdPrefixes::test_an_unknown_job_never_takes_a_place_in_the_work_list" \
+    sed -i 's/^                job_type = known_job_type(job_id, "reconciler")$/                job_type = job_type_of(job_id)  # MUTATED/'
+
+# 826: a skipped job never takes one of the work list's max_jobs places (no SQL LIMIT before the skip)
+test_mutation 826 "reconciler: a skipped job takes no place in the work list" \
+    "hfvg/activities/reconcile.py" \
+    "tests/test_reconciler.py::TestJobIdPrefixes::test_an_unknown_job_never_takes_a_place_in_the_work_list" \
+    sed -i "s/^            FROM job_ledger WHERE status = 'pending_reconcile' ORDER BY created_at, rowid\$/            FROM job_ledger WHERE status = 'pending_reconcile' ORDER BY created_at, rowid LIMIT 1  -- MUTATED/"
+
+# 827: a reconciled smoke probe is committed but its picture is never landed on a shot
+test_mutation 827 "reconciler: a smoke probe's picture is never landed" \
+    "hfvg/workflows/reconcile.py" \
+    "tests/test_reconciler.py::TestJobIdPrefixes::test_reconcile_settles_smoke_probes_without_landing_and_skips_an_unknown_job" \
+    sed -i 's/^                    if not smoke:  # a smoke probe.s picture belongs to no shot$/                    if True:  # MUTATED/'
+
+# 828: a smoke probe is polled as the Higgsfield still it is (not with the video provider)
+test_mutation 828 "reconciler: a smoke probe is polled as a still" \
+    "hfvg/workflows/reconcile.py" \
+    "tests/test_reconciler.py::TestJobIdPrefixes::test_reconcile_settles_smoke_probes_without_landing_and_skips_an_unknown_job" \
+    sed -i 's/args=\[job\["job_id"\], "still" if smoke else job\["job_type"\], job\["episode_id"\]\]/args=[job["job_id"], job["job_type"], job["episode_id"]]/'
+
 # Print final summary (no `set -e` exit here: the results file and the clean-tree check must run)
 if print_summary; then exit_code=0; else exit_code=1; fi
 

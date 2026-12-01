@@ -24,6 +24,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import logging
 import os
 import shutil
 from datetime import datetime, timezone
@@ -38,6 +39,8 @@ from hfvg.budget import BudgetLedger
 from hfvg.paths import episodes_dir
 
 MAX_LAND_ATTEMPTS = 5
+
+logger = logging.getLogger(__name__)
 
 
 def _db_path() -> str:
@@ -60,7 +63,9 @@ def job_type_of(job_id: str) -> str:
     """Harness job ids are still-... / clip-... (see submit_*_job_enforced); castsheet-... are
     character sheet images (hfvg.activities.cast_sheet), uboard-... live mood board pictures
     (hfvg.activities.universe_board) and cframe-... first frame options
-    (hfvg.activities.concept_frame), each settled by its own reconcile activity."""
+    (hfvg.activities.concept_frame), each settled by its own reconcile activity. smoke-... are the
+    smoke test's generation probe (hfvg.activities.smoke_test): a Higgsfield still with no shot,
+    settled like a still but never landed as a shot asset."""
     if job_id.startswith("still-"):
         return "still"
     if job_id.startswith("clip-"):
@@ -71,7 +76,20 @@ def job_type_of(job_id: str) -> str:
         return "universe_board"
     if job_id.startswith("cframe-"):
         return "concept_frame"
+    if job_id.startswith("smoke-"):
+        return "smoke"
     raise ValueError(f"Cannot derive job type from job id {job_id!r}")
+
+
+def known_job_type(job_id: str, where: str) -> str | None:
+    """job_type_of, or None (logged) for an id the reconciler cannot settle: the watchdog and the
+    reconciler skip that job and go on with the others instead of failing the whole pass. Its hold
+    stays taken until someone settles it."""
+    try:
+        return job_type_of(job_id)
+    except ValueError:
+        logger.warning(f"{where}: skipping job {job_id!r}: unknown job id prefix (its hold stays taken)")
+        return None
 
 
 def _parse_ts(value: str | None) -> datetime | None:
@@ -130,9 +148,12 @@ async def find_stalled_jobs(db_path: str, threshold_minutes: int, now: datetime 
             continue
         minutes = int((now - last).total_seconds() // 60)
         if minutes >= threshold_minutes:
+            job_type = known_job_type(job_id, "stall watchdog")
+            if job_type is None:
+                continue
             stalled.append({
                 "job_id": job_id, "episode_id": episode_id, "shot_id": shot_id, "model": model,
-                "line_name": line_name, "usd_micros": usd, "job_type": job_type_of(job_id),
+                "line_name": line_name, "usd_micros": usd, "job_type": job_type,
                 "minutes_stalled": minutes, "threshold_minutes": threshold_minutes,
             })
     return stalled
@@ -218,19 +239,25 @@ async def list_stall_alerts(db_path: str, episode_id: str | None = None,
 @activity.defn
 async def get_pending_reconcile_jobs(max_jobs: int = 100) -> list[dict]:
     """Work list: ``pending_reconcile`` jobs (re-poll) plus committed late assets whose landing
-    failed and may be retried (re-land, no re-poll, no second commit)."""
+    failed and may be retried (re-land, no re-poll, no second commit). A job whose id the reconciler
+    cannot settle (:func:`known_job_type`) is logged and left out; it never takes a place in the list."""
     db_path = _db_path()
     await _ensure_schema(db_path)
     jobs: list[dict] = []
     async with aiosqlite.connect(db_path) as db:
         async with db.execute("""
             SELECT job_id, episode_id, shot_id, model, line_name, usd_micros, status
-            FROM job_ledger WHERE status = 'pending_reconcile' ORDER BY created_at, rowid LIMIT ?
-        """, (max_jobs,)) as cur:
+            FROM job_ledger WHERE status = 'pending_reconcile' ORDER BY created_at, rowid
+        """) as cur:
             for job_id, episode_id, shot_id, model, line_name, usd, status in await cur.fetchall():
+                if len(jobs) >= max_jobs:
+                    break
+                job_type = known_job_type(job_id, "reconciler")
+                if job_type is None:
+                    continue
                 jobs.append({"job_id": job_id, "episode_id": episode_id, "shot_id": shot_id,
                              "model": model, "line_name": line_name, "usd_micros": usd,
-                             "job_type": job_type_of(job_id), "phase": "poll"})
+                             "job_type": job_type, "phase": "poll"})
         remaining = max_jobs - len(jobs)
         if remaining > 0:
             async with db.execute("""
