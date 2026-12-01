@@ -125,21 +125,21 @@ class GatePolicy:
         """Get all gates for a specific step."""
         return [g for g in self.gates if g.get("step") == step or g.get("step") == "all"]
     
-    def get_budget(self, episode: str = "ep04") -> dict[str, Any]:
+    def get_budget(self, episode: str) -> dict[str, Any]:
         """Get budget configuration for an episode."""
         return self.budgets.get(episode, {})
     
-    def get_higgsfield_budget(self, episode: str = "ep04") -> dict[str, Any]:
+    def get_higgsfield_budget(self, episode: str) -> dict[str, Any]:
         """Get Higgsfield budget configuration."""
         budget = self.get_budget(episode)
         return budget.get("higgsfield", {})
     
-    def get_elevenlabs_budget(self, episode: str = "ep04") -> dict[str, Any]:
+    def get_elevenlabs_budget(self, episode: str) -> dict[str, Any]:
         """Get ElevenLabs budget configuration."""
         budget = self.get_budget(episode)
         return budget.get("elevenlabs", {})
     
-    def get_usd_line_caps(self, episode: str = "ep04") -> dict[str, str]:
+    def get_usd_line_caps(self, episode: str) -> dict[str, str]:
         """USD line caps (decimal strings) for an episode from the policy's `usd` section, if any."""
         usd = self.budgets.get("usd", {})
         return dict(usd.get(f"{episode}_lines_app_usd", {}))
@@ -167,10 +167,10 @@ def policy_search_paths(project: str | None = None) -> list[tuple[str, Path]]:
        policy (a show folder that names none: docs/SHOW-PROFILE.md). A project with no folder
        still finds nothing: an unknown project name fails instead of falling back.
 
-    The active project is ``HFVG_PROJECT`` (default ``demo``): an explicit ``load_policy("other")``
-    for a different project only uses the examples fallback, so a private run policy never leaks
-    into another project's lookup."""
-    active = os.getenv("HFVG_PROJECT", "demo")
+    The active project is ``HFVG_PROJECT`` (default ``neutral``, the neutral policy): an explicit
+    ``load_policy("other")`` for a different project only uses the examples fallback, so a private
+    run policy never leaks into another project's lookup."""
+    active = os.getenv("HFVG_PROJECT", NEUTRAL_PROJECT)
     if project is None:
         project = active
     if not _PROJECT_RE.fullmatch(project or ""):
@@ -200,7 +200,7 @@ def load_policy(project: str | None = None) -> GatePolicy:
     Documented in docs/GATE-POLICY.md.
 
     Args:
-        project: Project name. If None, reads from HFVG_PROJECT env var (default: 'demo')
+        project: Project name. If None, reads from HFVG_PROJECT env var (default: 'neutral')
 
     Raises:
         FileNotFoundError: HFVG_GATE_POLICY is set but the file does not exist (never a silent

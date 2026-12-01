@@ -39,7 +39,7 @@ async def load_gate_policy_activity(project: str | None = None) -> dict:
     Load gate policy from filesystem (activity for workflow).
     
     Args:
-        project: Project name. If None, reads from HFVG_PROJECT env var (default: 'demo')
+        project: Project name. If None, reads from HFVG_PROJECT env var (default: 'neutral')
     
     Returns:
         Policy data as dict (serializable)

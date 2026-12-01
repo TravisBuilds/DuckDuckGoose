@@ -149,6 +149,12 @@ jobs:
           echo "ERROR: examples/demo/HARNESS-GATES.json not found in API image"
           exit 1
         }
+
+        # The default project's policy (HFVG_PROJECT unset)
+        docker run --rm duckduckgoose-api:test test -f /app/examples/neutral/HARNESS-GATES.json || {
+          echo "ERROR: examples/neutral/HARNESS-GATES.json not found in API image"
+          exit 1
+        }
         
         # Check that hfvg package is installed
         docker run --rm duckduckgoose-api:test python -c "import hfvg" || {

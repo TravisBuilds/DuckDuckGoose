@@ -1256,9 +1256,10 @@ def gate_policy_problems(profile: ShowProfile) -> list[str]:
 
 
 def load_gate_policy(profile: ShowProfile):
-    """The show's gate policy: the file its show.json names; for an episode read through the legacy
+    """The show's gate policy: the file its show.json names; for an episode pinned to the legacy
     adapter the deployment's lookup (hfvg.gates.load_policy, unchanged); otherwise the neutral policy
-    (examples/neutral, or what HFVG_GATE_POLICY / HFVG_RUN_DIR name when HFVG_PROJECT is neutral)."""
+    (examples/neutral, or what HFVG_GATE_POLICY / HFVG_RUN_DIR name when the neutral project is the
+    active one, as it is with HFVG_PROJECT unset)."""
     from hfvg.gates import NEUTRAL_PROJECT, GatePolicy, load_policy
     path = gate_policy_path(profile)
     if path is not None:
@@ -1269,13 +1270,17 @@ def load_gate_policy(profile: ShowProfile):
 def gate_policy_summary(profile: ShowProfile) -> dict[str, Any]:
     """Which gate policy the show gets (``from``: show | deployment | neutral), its series name, and
     why it does not load ([] when it does): reported by the show-profile API."""
+    from hfvg.gates import NEUTRAL_PROJECT, policy_search_paths
     origin = ("show" if gate_policy_path(profile) is not None
               else "deployment" if profile.source == "legacy-adapter" else "neutral")
     try:
-        series = load_gate_policy(profile).series
+        policy = load_gate_policy(profile)
     except (OSError, ValueError, AssertionError, KeyError, TypeError) as e:
         return {"from": origin, "series": None, "errors": gate_policy_problems(profile) or [str(e)]}
-    return {"from": origin, "series": series, "errors": []}
+    if origin == "neutral" and any(source in ("HFVG_GATE_POLICY", "HFVG_RUN_DIR") and path == policy.policy_path
+                                   for source, path in policy_search_paths(NEUTRAL_PROJECT)):
+        origin = "deployment"  # the deployment names the policy of the neutral project, the active one
+    return {"from": origin, "series": policy.series, "errors": []}
 
 
 def with_source(profile: ShowProfile, source: str, path: str | None = None) -> ShowProfile:

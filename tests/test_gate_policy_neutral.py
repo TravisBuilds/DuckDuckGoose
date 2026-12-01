@@ -57,7 +57,25 @@ def test_the_neutral_policy_has_the_same_gates_in_general_words():
 
 def test_the_first_series_policy_is_the_demo_policy():
     assert SERIES.read_bytes() == DEMO.read_bytes(), (
-        "examples/demo stays the default project's file (HFVG_PROJECT=demo); the series' copy must match it")
+        "examples/demo is the first series' example policy (HFVG_PROJECT=demo); the series' copy must match it")
+
+
+def test_the_default_project_is_the_neutral_one():
+    assert load_policy().policy_path == NEUTRAL and load_policy().series == "Neutral default"
+    assert policy_search_paths() == [("examples", NEUTRAL)]
+
+
+def test_the_budget_getters_name_no_default_episode():
+    policy = GatePolicy(DEMO)
+    for getter in (policy.get_budget, policy.get_higgsfield_budget, policy.get_elevenlabs_budget,
+                   policy.get_usd_line_caps):
+        try:
+            getter()
+            needs_episode = False
+        except TypeError:
+            needs_episode = True
+        assert needs_episode, f"{getter.__name__} reads an episode the caller did not name"
+    assert policy.get_usd_line_caps("ep04") and policy.get_usd_line_caps("ep-other") == {}
 
 
 def test_the_lookup_order_is_unchanged_and_neutral_comes_last(tmp_path, monkeypatch):
@@ -65,6 +83,11 @@ def test_the_lookup_order_is_unchanged_and_neutral_comes_last(tmp_path, monkeypa
     (run / "policy").mkdir(parents=True)
     monkeypatch.setenv("HFVG_GATE_POLICY", str(tmp_path / "explicit.json"))
     monkeypatch.setenv("HFVG_RUN_DIR", str(run))
+    sources = [s for s, _ in policy_search_paths()]
+    assert sources == ["HFVG_GATE_POLICY", "HFVG_RUN_DIR", "HFVG_RUN_DIR", "examples"], (
+        "neutral ships a policy: no neutral fallback")
+    assert [s for s, _ in policy_search_paths("demo")] == ["examples"]
+    monkeypatch.setenv("HFVG_PROJECT", "demo")
     sources = [s for s, _ in policy_search_paths()]
     assert sources == ["HFVG_GATE_POLICY", "HFVG_RUN_DIR", "HFVG_RUN_DIR", "examples"], (
         "demo ships a policy: no neutral fallback")
@@ -168,17 +191,38 @@ def test_a_policy_file_outside_the_show_folder_is_refused(show, name):
         show_profile.resolve_show_profile("ep73cook")
 
 
-def test_an_episode_of_the_first_series_keeps_the_deployments_policy(show):
+def test_an_episode_of_the_first_series_keeps_the_deployments_policy(show, monkeypatch):
     (show / "prompt_kit.json").write_text("{}")
     show_profile.write_pin("ep73cook", reason="an episode of the first series", pinned_by="test")
     profile = show_profile.resolve_show_profile("ep73cook")
     assert profile.source == "legacy-adapter"
+    monkeypatch.setenv("HFVG_PROJECT", "demo")  # a deployment of the first series
     assert show_profile.load_gate_policy(profile).policy_path == load_policy().policy_path == DEMO
     assert show_profile.gate_policy_summary(profile)["from"] == "deployment"
+    monkeypatch.delenv("HFVG_PROJECT")  # the default deployment's policy is the neutral one
+    assert show_profile.load_gate_policy(profile).policy_path == load_policy().policy_path == NEUTRAL
+    assert show_profile.gate_policy_summary(profile) == {"from": "deployment", "series": "Neutral default",
+                                                         "errors": []}
 
 
 def test_an_episode_with_only_a_prompt_kit_gets_the_neutral_policy(show):
     (show / "prompt_kit.json").write_text("{}")
     profile = show_profile.resolve_show_profile("ep73cook")
     assert profile.source == "default"
+    assert show_profile.gate_policy_summary(profile) == {"from": "neutral", "series": "Neutral default", "errors": []}
+
+
+def test_a_policy_the_deployment_names_for_the_default_project_is_reported_as_the_deployments(show, tmp_path,
+                                                                                               monkeypatch):
+    """With HFVG_PROJECT unset the active project is the neutral one, so HFVG_GATE_POLICY names its policy:
+    an episode without a show profile gets that file, and the summary says it is the deployment's."""
+    explicit = tmp_path / "deployment-gates.json"
+    shutil.copy(DEMO, explicit)
+    monkeypatch.setenv("HFVG_GATE_POLICY", str(explicit))
+    profile = show_profile.resolve_show_profile("ep73cook")
+    assert profile.source == "default"
+    assert show_profile.load_gate_policy(profile).policy_path == load_policy().policy_path == explicit
+    assert show_profile.gate_policy_summary(profile) == {"from": "deployment", "series": "Demo Series", "errors": []}
+    monkeypatch.setenv("HFVG_PROJECT", "demo")  # now the file is the demo project's, not the neutral one's
+    assert show_profile.load_gate_policy(profile).policy_path == NEUTRAL
     assert show_profile.gate_policy_summary(profile) == {"from": "neutral", "series": "Neutral default", "errors": []}

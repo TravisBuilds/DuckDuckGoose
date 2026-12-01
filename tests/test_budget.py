@@ -9,6 +9,15 @@ from hfvg.budget import BudgetLedger
 from tests.ledger_helpers import expect_value_error
 
 
+@pytest.fixture(autouse=True)
+def _demo_project(monkeypatch):
+    """The ledgers below read the demo project's example policy (examples/demo, its usd.ep04 lines),
+    selected explicitly: the default project is the neutral one, whose policy has no episode lines."""
+    for name in ("HFVG_GATE_POLICY", "HFVG_RUN_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HFVG_PROJECT", "demo")
+
+
 def create_test_ledger():
     """Create a fresh temporary budget ledger for testing."""
     fd, path = tempfile.mkstemp(suffix=".db")

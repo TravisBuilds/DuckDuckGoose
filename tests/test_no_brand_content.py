@@ -106,20 +106,23 @@ def test_private_example_and_fixture_dirs_are_gone():
         assert (REPO_ROOT / "fixtures" / "demo" / name).is_file(), name
 
 
-def test_hfvg_project_defaults_to_demo_and_is_read_from_env(tmp_path, monkeypatch):
+def test_hfvg_project_defaults_to_neutral_and_is_read_from_env(tmp_path, monkeypatch):
     import shutil
 
     from hfvg import gates
 
     monkeypatch.delenv("HFVG_PROJECT", raising=False)
-    assert gates.load_policy().policy_path == REPO_ROOT / "examples" / "demo" / "HARNESS-GATES.json"
+    monkeypatch.delenv("HFVG_GATE_POLICY", raising=False)
+    monkeypatch.delenv("HFVG_RUN_DIR", raising=False)
+    assert gates.load_policy().policy_path == REPO_ROOT / "examples" / "neutral" / "HARNESS-GATES.json"
+    assert gates.load_policy().series == "Neutral default"
 
-    # A second project next to demo: the env var must select it (not a hardcoded name).
+    # A second project next to neutral: the env var must select it (not a hardcoded name).
     fake_root = tmp_path / "repo"
     (fake_root / "hfvg").mkdir(parents=True)
-    for name in ("demo", "other"):  # both exist, so a hardcoded project resolves (to the wrong file)
+    for name in ("neutral", "other"):  # both exist, so a hardcoded project resolves (to the wrong file)
         (fake_root / "examples" / name).mkdir(parents=True)
-        shutil.copy(REPO_ROOT / "examples" / "demo" / "HARNESS-GATES.json",
+        shutil.copy(REPO_ROOT / "examples" / "neutral" / "HARNESS-GATES.json",
                     fake_root / "examples" / name / "HARNESS-GATES.json")
     monkeypatch.setattr(gates, "__file__", str(fake_root / "hfvg" / "gates.py"))
     monkeypatch.setenv("HFVG_PROJECT", "other")

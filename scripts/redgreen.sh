@@ -2676,11 +2676,11 @@ test_mutation 338 "preflight cost estimate" \
     "tests/test_round5_guards.py::test_preflight_reports_offline_cost_estimate" \
     sed -i 's/"cost_estimate": /"cost_estimate_unused": /'
 
-# 339: G-BRAND-1: the policy project comes from HFVG_PROJECT (default demo), not a hardcoded name
+# 339: G-BRAND-1: the policy project comes from HFVG_PROJECT (default neutral), not a hardcoded name
 test_mutation 339 "HFVG_PROJECT read from env" \
     "hfvg/gates.py" \
-    "tests/test_no_brand_content.py::test_hfvg_project_defaults_to_demo_and_is_read_from_env" \
-    sed -i 's/^    active = os.getenv("HFVG_PROJECT", "demo")$/    active = "demo"  # MUTATED: env ignored/'
+    "tests/test_no_brand_content.py::test_hfvg_project_defaults_to_neutral_and_is_read_from_env" \
+    sed -i 's/^    active = os.getenv("HFVG_PROJECT", NEUTRAL_PROJECT)$/    active = NEUTRAL_PROJECT  # MUTATED: env ignored/'
 
 # 340: G-BRAND-1: the denylist matcher is case-insensitive
 test_mutation 340 "brand matcher case-insensitive" \
@@ -5890,6 +5890,22 @@ test_mutation 882 "parse_beatmap_activity: a pinned episode's beatmap is parsed 
     "hfvg/activities/workflow_support.py" \
     "tests/test_show_profile_pin_replay.py::test_the_migration_pins_a_started_run_so_its_next_parse_matches_the_history[open_run_heartbeat_timeout.json]" \
     sed -i 's/^    profile = episode_profile(episode_id) if episode_id else None$/    profile = None  # MUTATED/'
+
+# 883-885: the default gate policy project is the neutral one (docs/GATE-POLICY.md)
+test_mutation 883 "gate policy: a policy the deployment names for the neutral project is reported as the neutral one" \
+    "hfvg/show_profile.py" \
+    "tests/test_gate_policy_neutral.py::test_a_policy_the_deployment_names_for_the_default_project_is_reported_as_the_deployments" \
+    sed -i 's/^        origin = "deployment"  # the deployment names the policy of the neutral project, the active one$/        pass  # MUTATED/'
+
+test_mutation 884 "gate policy: the default project is the first series' demo again" \
+    "hfvg/gates.py" \
+    "tests/test_gate_policy_neutral.py::test_the_default_project_is_the_neutral_one" \
+    sed -i 's/^    active = os\.getenv("HFVG_PROJECT", NEUTRAL_PROJECT)$/    active = os.getenv("HFVG_PROJECT", "demo")  # MUTATED/'
+
+test_mutation 885 "gate policy: the budget getters read the first series' episode when none is named" \
+    "hfvg/gates.py" \
+    "tests/test_gate_policy_neutral.py::test_the_budget_getters_name_no_default_episode" \
+    sed -i 's/^    def get_budget(self, episode: str) -> dict\[str, Any\]:$/    def get_budget(self, episode: str = "ep04") -> dict[str, Any]:  # MUTATED/'
 
 # Print final summary (no `set -e` exit here: the results file and the clean-tree check must run)
 if print_summary; then exit_code=0; else exit_code=1; fi
