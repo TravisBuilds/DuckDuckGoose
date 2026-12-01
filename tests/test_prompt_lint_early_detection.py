@@ -18,6 +18,7 @@ from hfvg.activities.g1_plan import compute_g1_plan_activity
 from hfvg.activities.preflight import PreflightError, preflight_validate_episode_activity
 from hfvg.budget import BudgetLedger
 from hfvg.shot_data import load_shot_plans, merge_into_shots
+from hfvg.show_profile import write_pin
 
 FIXTURE = Path(__file__).parent / "fixtures" / "freeform_episode"
 FREEFORM_KIT = json.loads((FIXTURE / "prompt_kit.json").read_text(encoding="utf-8"))
@@ -29,18 +30,24 @@ AUTH = {"Authorization": f"Bearer {ADMIN}"}
 DEFAULT_NOTICE_TAIL = ("has no 'lint' section: the built-in default lint profile applies "
                        "(content-policy terms and motion rules, no series clauses)")
 
-# name -> (per-episode prompt_kit.json, PROMPT_LINT_KIT_PATH file or None, what the refusal says)
+OWN_RULES = 'has its own "lint" rules but the episode has no show profile'
+# name -> (per-episode prompt_kit.json, PROMPT_LINT_KIT_PATH file or None, what the refusal says for an
+# episode pinned to the legacy adapter (a kit's "lint" object is its own rules), and for an episode
+# without a show profile or pin, as the create wizard makes one)
 BROKEN = {
-    "unknown-lint-value": ({**FREEFORM_KIT, "lint": "strict"}, None, '"lint" must be an object'),
+    "unknown-lint-value": ({**FREEFORM_KIT, "lint": "strict"}, None, '"lint" must be an object',
+                           '"lint" must be "default"'),
     "lint-object-without-rules": ({**FREEFORM_KIT, "lint": {"realtime_pattern": "real-time"}}, None,
-                                  "missing required field 'count_template'"),
+                                  "missing required field 'count_template'", OWN_RULES),
     "invalid-regex": ({**FREEFORM_KIT, "lint": {"count_template": "{n} people", "realtime_pattern": "(",
                                                 "locked_camera_clause": "locked camera"}}, None,
-                      "realtime_pattern is not a valid regex"),
-    "not-an-object": ([FREEFORM_KIT], None, "must be a JSON object"),
+                      "realtime_pattern is not a valid regex", OWN_RULES),
+    "not-an-object": ([FREEFORM_KIT], None, "must be a JSON object", "must be a JSON object"),
     "override-without-lint-rules": (FREEFORM_KIT, {"style": "an override with no lint rules"},
-                                    "has no 'lint' section"),
+                                    "has no 'lint' section", "has no 'lint' section"),
 }
+CASES = [pytest.param(name, pinned, id=f"{name}-pinned" if pinned else name)
+         for name in sorted(BROKEN) for pinned in (False, True)]
 
 
 def _write_kit(ep: str, kit) -> None:
@@ -62,17 +69,20 @@ def _episode(ep: str, kit=FREEFORM_KIT) -> Path:
     return d
 
 
-def _break(case: str, ep: str, tmp_path, monkeypatch) -> str:
-    """Give the episode the broken lint config `case`; returns what the refusal says."""
-    kit, override, expected = BROKEN[case]
+def _break(case: str, ep: str, tmp_path, monkeypatch, pinned: bool = False) -> str:
+    """Give the episode the broken lint config `case` (``pinned``: and the pin to the legacy adapter);
+    returns what the refusal says."""
+    kit, override, adapter, no_profile = BROKEN[case]
     _write_kit(ep, kit)
+    if pinned:
+        write_pin(ep, reason="an episode of the first series", pinned_by="test")
     if override is None:
         monkeypatch.delenv("PROMPT_LINT_KIT_PATH", raising=False)
     else:
         path = tmp_path / "override_kit.json"
         path.write_text(json.dumps(override), encoding="utf-8")
         monkeypatch.setenv("PROMPT_LINT_KIT_PATH", str(path))
-    return expected
+    return adapter if pinned else no_profile
 
 
 async def _preflight(ep: str, live: bool) -> list[str]:
@@ -100,20 +110,20 @@ async def test_free_form_draft_passes_the_live_preflight(live_ready, monkeypatch
     assert await _preflight(EP, live=True) == []
 
 
-@pytest.mark.parametrize("case", sorted(BROKEN))
-async def test_live_preflight_refuses_a_lint_kit_that_cannot_load(live_ready, tmp_path, monkeypatch, case):
+@pytest.mark.parametrize("case,pinned", CASES)
+async def test_live_preflight_refuses_a_lint_kit_that_cannot_load(live_ready, tmp_path, monkeypatch, case, pinned):
     _episode(EP)
-    expected = _break(case, EP, tmp_path, monkeypatch)
+    expected = _break(case, EP, tmp_path, monkeypatch, pinned)
     problems = await _preflight(EP, live=True)
     assert len(problems) == 1, problems
     assert problems[0].startswith("prompt lint kit: ") and expected in problems[0], problems
 
 
-@pytest.mark.parametrize("case", sorted(BROKEN))
-async def test_dry_preflight_leaves_the_lint_kit_to_the_dry_submits(tmp_path, monkeypatch, case):
+@pytest.mark.parametrize("case,pinned", CASES)
+async def test_dry_preflight_leaves_the_lint_kit_to_the_dry_submits(tmp_path, monkeypatch, case, pinned):
     """A dry submit only warns about lint (enforce_prompt_lint), so a dry run is not refused for it."""
     _episode(EP)
-    _break(case, EP, tmp_path, monkeypatch)
+    _break(case, EP, tmp_path, monkeypatch, pinned)
     assert await _preflight(EP, live=False) == []
 
 
@@ -150,10 +160,10 @@ async def test_g1_plan_keeps_a_kits_own_lint_rules():
     assert sorted(lint.get("shots") or {}) == SHOT_IDS
 
 
-@pytest.mark.parametrize("case", sorted(BROKEN))
-async def test_g1_plan_reports_a_lint_kit_that_cannot_load(tmp_path, monkeypatch, case):
+@pytest.mark.parametrize("case,pinned", CASES)
+async def test_g1_plan_reports_a_lint_kit_that_cannot_load(tmp_path, monkeypatch, case, pinned):
     _episode(EP)
-    expected = _break(case, EP, tmp_path, monkeypatch)
+    expected = _break(case, EP, tmp_path, monkeypatch, pinned)
     plan = await compute_g1_plan_activity(EP, _merged_shots(EP), True)
     lint = plan.get("prompt_lint") or {}
     assert (lint.get("ok"), lint.get("profile"), lint.get("shots")) == (False, None, {}), lint
@@ -196,10 +206,10 @@ async def test_live_start_of_a_free_form_draft_goes_through(api, monkeypatch):
     assert api.temporal_client.start_workflow.call_args.kwargs["args"][2] is False
 
 
-@pytest.mark.parametrize("case", sorted(BROKEN))
-async def test_live_start_is_refused_while_the_lint_kit_cannot_load(api, tmp_path, monkeypatch, case):
+@pytest.mark.parametrize("case,pinned", CASES)
+async def test_live_start_is_refused_while_the_lint_kit_cannot_load(api, tmp_path, monkeypatch, case, pinned):
     _episode(EP)
-    expected = _break(case, EP, tmp_path, monkeypatch)
+    expected = _break(case, EP, tmp_path, monkeypatch, pinned)
     live = _start(api, dry_run=False)
     assert live.status_code == 400, live.text
     assert live.json()["detail"].startswith(f"Refusing to start {EP}: prompt lint kit: "), live.text

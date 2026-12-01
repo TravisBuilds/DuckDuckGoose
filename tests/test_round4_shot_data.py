@@ -17,6 +17,7 @@ from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
 from hfvg import activities
+from hfvg.paths import episode_dir
 from hfvg.shot_data import (
     ShotDataError,
     load_shot_plans,
@@ -25,7 +26,7 @@ from hfvg.shot_data import (
     resolve_refs,
 )
 from tests.ledger_helpers import insert_line, set_balance
-from tests.lint_helpers import acapture, capture, lint_meta, lint_ok
+from tests.lint_helpers import acapture, capture, lint_meta, lint_ok, pin_first_series
 
 TRAILING_PROMPT = "Synthetic prompt A. Exactly 2 animals in frame. Real-time speed, no slow motion.  \n"
 
@@ -69,6 +70,9 @@ def data_env(tmp_path, monkeypatch):
     sp, rp, new = _write_data(tmp_path, shots)
     monkeypatch.setenv("SHOTS_JSON_PATH", str(sp))
     monkeypatch.setenv("REFS_JSON_PATH", str(rp))
+    # the first series' shots (an antlered character, the duck host): its episode is pinned to the adapter
+    episode_dir("ep98").mkdir(parents=True, exist_ok=True)
+    pin_first_series("ep98")
     return {"shots": sp, "refs": rp, "new": new, "tmp": tmp_path}
 
 

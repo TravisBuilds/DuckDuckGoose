@@ -156,13 +156,17 @@ STUDIO_TABLE = """# x
 
 
 def test_header_driven_beatmap_parses_studio_table(tmp_path):
+    from hfvg.compat import legacy_show
     from hfvg.episode_parser import parse_beatmap
     p = tmp_path / "BEATMAP.md"
     p.write_text(STUDIO_TABLE)
-    shots = parse_beatmap(p)
+    shots = parse_beatmap(p, legacy_show.series_profile())  # the first series' table (its "Duck state")
     assert [s["shot_id"] for s in shots] == ["F01", "F14"]  # REUSE row is not generated
     assert shots[0]["model"] == "K" and shots[0]["gen_time"] == 6.0 and shots[0]["characters"] == ["R", "H", "M"]
     assert shots[1]["has_end_frame"] is True and shots[1]["duck_role"] == "host"
+    neutral = parse_beatmap(p)
+    assert [s["shot_id"] for s in neutral] == ["F01", "F14"] and neutral[1]["has_end_frame"] is True
+    assert not [s for s in neutral if "duck_role" in s]
 
 
 def test_header_driven_beatmap_refuses_unparseable_row(tmp_path):

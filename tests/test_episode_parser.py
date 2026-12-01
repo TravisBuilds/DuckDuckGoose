@@ -4,7 +4,12 @@ from pathlib import Path
 
 import pytest
 
+from hfvg.compat import legacy_show
 from hfvg.episode_parser import parse_beatmap, get_model_routing, shots_by_scene
+
+# The fixtures are beatmaps of the first series: their character codes are read with its profile
+# (the legacy adapter's), as for an episode pinned to it.
+SERIES = legacy_show.series_profile()
 
 
 @pytest.fixture
@@ -69,7 +74,7 @@ def episode5_beatmap():
 
 def test_parse_beatmap(sample_beatmap):
     """Test parsing synthetic BEATMAP fixture."""
-    shots = parse_beatmap(sample_beatmap)
+    shots = parse_beatmap(sample_beatmap, SERIES)
     
     # Should parse all 15 shots from synthetic fixture
     assert len(shots) == 15
@@ -122,7 +127,7 @@ def test_parse_beatmap_episode3(episode3_beatmap_synthetic):
 
 def test_parse_beatmap_episode5(episode5_beatmap):
     """Test parsing demo episode beatmap (4 shots)."""
-    shots = parse_beatmap(episode5_beatmap)
+    shots = parse_beatmap(episode5_beatmap, SERIES)
     
     # Demo episode has 4 shots
     assert len(shots) == 4, f"Expected 4 shots from demo episode, got {len(shots)}"
@@ -234,7 +239,9 @@ def test_wet_tag_detection(sample_beatmap):
 
 def test_duck_role_detection(sample_beatmap):
     """Test duck role detection."""
-    shots = parse_beatmap(sample_beatmap)
+    shots = parse_beatmap(sample_beatmap, SERIES)
+    # without a profile the neutral default reads no character codes: no role at all
+    assert not [s for s in parse_beatmap(sample_beatmap) if "duck_role" in s or "roles" in s]
     
     # O01-O03: cold open, no duck (marked with —)
     for shot_id in ["O01", "O02", "O03"]:

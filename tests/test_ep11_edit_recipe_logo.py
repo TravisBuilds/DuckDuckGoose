@@ -21,6 +21,7 @@ from hfvg.activities.media import (
 )
 from hfvg.audio_mix import AudioInputError, delivery_qc, logo_start_s, mix_and_deliver, normalize_plan
 from hfvg.qc.motion import check_motion
+from tests.lint_helpers import pin_first_series
 from tests.test_ep05_g3_fixes import _luma, make_noise, make_tone
 from tests.test_picture_assembly_round3 import make_clip, needs_ffmpeg
 
@@ -180,6 +181,7 @@ def test_lint_report_flags_missing_kit_and_bad_clip_prompt(tmp_path, monkeypatch
     ep.mkdir()
     monkeypatch.setenv("EPISODES_DIR", str(tmp_path))
     monkeypatch.delenv("PROMPT_LINT_KIT_PATH", raising=False)
+    pin_first_series("ep11")  # Ep11 is an episode of the first series: its kit's own "lint" runs
     meta = {"count": 1, "characters": ["D"], "exterior": True}
     good = "Calm drift; no fast camera moves. Smooth, bedtime-calm motion. Tuft stays. Ducks in frame: 1."
     plans = {

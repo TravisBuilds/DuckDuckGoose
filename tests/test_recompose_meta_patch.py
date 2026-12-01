@@ -69,6 +69,7 @@ def episode(tmp_path, monkeypatch):
     monkeypatch.setenv("EPISODES_DIR", str(tmp_path / "eps"))
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
     monkeypatch.delenv("PROMPT_LINT_KIT_PATH", raising=False)
+    lh.pin_first_series("ep77")
     return tmp_path
 
 

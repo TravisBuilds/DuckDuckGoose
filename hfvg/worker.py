@@ -215,6 +215,10 @@ async def main():
     ledger = Ledger()
     await ledger.init_db()
 
+    # Before any activity reads a show profile: episodes that started under the legacy adapter stay on it
+    from hfvg.migrations import migrate_show_profile_pins
+    await migrate_show_profile_pins(config.database_path())
+
     # Automated QC judges (HFVG_QC_JUDGES_ENABLED, default off: nothing registered, live QC escalates)
     from hfvg.qc.judges import register_qc_judges
     register_qc_judges("worker")

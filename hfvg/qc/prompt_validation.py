@@ -70,7 +70,7 @@ def suggest_ambient_motion(shot_context: dict[str, Any], profile: Any = None) ->
     Args:
         shot_context: Shot parameters (tags, room, tod, etc.)
         profile: The show profile whose characters' motion is suggested (``motion_suggestions``,
-            hfvg.show_profile; None: the legacy adapter's)
+            hfvg.show_profile; None: the neutral default profile, which has none)
     
     Returns:
         List of suggested ambient motion elements
@@ -104,8 +104,8 @@ def suggest_ambient_motion(shot_context: dict[str, Any], profile: Any = None) ->
     
     # The show's characters, named in the room or the tags
     if profile is None:
-        from hfvg.compat import legacy_show
-        profile = legacy_show.series_profile()
+        from hfvg.show_profile import neutral_profile
+        profile = neutral_profile()
     for item in profile.motion_suggestions:
         if _names(item.subject, room, tags_lower, item.tag_match):
             suggestions.extend(item.suggestions)

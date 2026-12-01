@@ -1079,6 +1079,111 @@ def episode_limits(episode_id: str, set_pairs: tuple[str, ...], line_caps: tuple
     click.echo(json.dumps(result, indent=2))
 
 
+@cli.group("show-profile")
+def show_profile_group():
+    """The show profile an episode's runs read (docs/SHOW-PROFILE.md): its show.json, a pin to the
+    legacy adapter, HFVG_SHOW_PROFILE_PATH, else the neutral default profile."""
+
+
+def _show_profile_report(episode_id: str) -> dict:
+    from hfvg.show_profile import (
+        ShowProfileError,
+        episode_pin,
+        gate_policy_summary,
+        resolve_show_profile,
+    )
+    try:
+        pin = episode_pin(episode_id)
+        profile = resolve_show_profile(episode_id)
+    except ShowProfileError as e:
+        return {"episode_id": episode_id, "ok": False, "where": e.where, "errors": e.problems}
+    return {"episode_id": episode_id, "ok": True, "source": profile.source, "name": profile.name,
+            "digest": profile.digest, "pin": pin, "gate_policy": gate_policy_summary(profile)}
+
+
+def _audit(episode_id: str, action: str, details: str) -> None:
+    import sqlite3
+    try:
+        with sqlite3.connect(os.getenv("DATABASE_PATH", "./data/studio.db")) as db:
+            db.execute("INSERT INTO audit_log (episode_id, action, details, user) VALUES (?, ?, ?, ?)",
+                       (episode_id, action, details, "cli"))
+    except sqlite3.Error as e:  # the audit trail never blocks the change
+        click.echo(f"(audit log write failed: {e})", err=True)
+
+
+@show_profile_group.command("show")
+@click.argument("episode_id")
+def show_profile_show(episode_id: str):
+    """Where EPISODE_ID's profile comes from, its name and digest, its pin and its gate policy."""
+    report = _show_profile_report(episode_id)
+    click.echo(json.dumps(report, indent=2))
+    if not report["ok"]:
+        raise SystemExit(1)
+
+
+@show_profile_group.command("pin")
+@click.argument("episode_id")
+@click.option("--reason", required=True, help="Why the episode keeps the legacy adapter (audited)")
+def show_profile_pin(episode_id: str, reason: str):
+    """Pin EPISODE_ID to the legacy adapter: its prompt_kit.json and shots.json are read as before
+    show profiles existed. An explicit opt-in kept in the episode's folder; a show.json wins over it."""
+    from hfvg.show_profile import ShowProfileError, write_pin
+    try:
+        pin = write_pin(episode_id, reason=reason, pinned_by="cli")
+    except ShowProfileError as e:
+        raise click.UsageError(str(e))
+    _audit(episode_id, "show_profile_pin", f"Pinned to the {pin['profile']} profile: {pin['reason']}")
+    click.echo(json.dumps(_show_profile_report(episode_id), indent=2))
+
+
+@show_profile_group.command("unpin")
+@click.argument("episode_id")
+@click.option("--reason", required=True, help="Why the pin is dropped (audited)")
+def show_profile_unpin(episode_id: str, reason: str):
+    """Drop EPISODE_ID's pin: it then gets its show.json, HFVG_SHOW_PROFILE_PATH or the neutral default."""
+    from hfvg.show_profile import remove_pin
+    if not remove_pin(episode_id):
+        raise click.UsageError(f"{episode_id} has no pin")
+    _audit(episode_id, "show_profile_unpin", f"Pin dropped: {reason.strip()}")
+    click.echo(json.dumps(_show_profile_report(episode_id), indent=2))
+
+
+@show_profile_group.command("pin-started")
+@click.option("--apply", "apply_now", is_flag=True,
+              help="Write the pins and record the migration (the API and the worker do this when they start)")
+def show_profile_pin_started(apply_now: bool):
+    """The episodes the show profile pins migration pins: those that started a run (they have budget
+    lines) while an episode without a show.json got the legacy adapter. Lists them; --apply pins them
+    (once). Uses DATABASE_PATH (default ./data/studio.db) and EPISODES_DIR."""
+    import sqlite3
+    from contextlib import closing
+
+    from hfvg.migrations import (
+        SHOW_PROFILE_PINS_MIGRATION,
+        apply_show_profile_pins_sync,
+        started_legacy_episodes,
+    )
+    db_path = os.getenv("DATABASE_PATH", "./data/studio.db")
+    out: dict = {"migration": SHOW_PROFILE_PINS_MIGRATION}
+    if apply_now:
+        with closing(sqlite3.connect(db_path)) as conn:
+            pinned = apply_show_profile_pins_sync(conn)
+        out.update(applied_before=pinned is None, pinned=pinned or [])
+        click.echo(json.dumps(out, indent=2))
+        return
+    try:
+        with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:  # the preview writes nothing
+            has_table = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'").fetchone()
+            applied = has_table and conn.execute("SELECT applied_at FROM schema_migrations WHERE version = ?",
+                                                 (SHOW_PROFILE_PINS_MIGRATION,)).fetchone()
+            out.update(applied_at=applied[0] if applied else None,
+                       would_pin=[] if applied else started_legacy_episodes(conn))
+    except sqlite3.Error as e:
+        raise click.ClickException(f"Cannot read {db_path}: {e}")
+    click.echo(json.dumps(out, indent=2))
+
+
 @cli.command("select-still")
 @click.argument("episode_id")
 @click.argument("shot_id")

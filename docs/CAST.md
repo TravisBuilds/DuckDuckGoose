@@ -192,7 +192,7 @@ what they were made with. A humanoid character without its own pose gets exactly
 aspect ratios sheets had before body types.
 
 **Sheet lead.** A sheet made from the description alone opens with the show's `sheet.lead`. The
-neutral default (a show without show data) is `Character design reference.`; an episode read through
+neutral default (a show without show data) is `Character design reference.`; an episode pinned to
 the legacy adapter keeps `Character design reference of an original character.`, so its prompts are
 byte-identical to what they were. Options from an upload, a new outfit and the turnaround open with
 the same engine text for every show.

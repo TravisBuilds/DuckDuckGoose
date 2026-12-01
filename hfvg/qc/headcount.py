@@ -109,12 +109,10 @@ def register_flag_figures(profile: Any) -> FlagFigures:
 
 def show_flag_figures(episode_id: str | None = None) -> FlagFigures:
     """The flag figures of the episode's show profile (hfvg.show_profile.resolve_show_profile; a
-    show.json that does not load raises ShowProfileError); without an episode, the legacy adapter's."""
-    if not episode_id:
-        from hfvg.compat import legacy_show
-        return register_flag_figures(legacy_show.series_profile())
-    from hfvg.show_profile import resolve_show_profile
-    return register_flag_figures(resolve_show_profile(episode_id))
+    show.json that does not load raises ShowProfileError); without an episode, the neutral default
+    profile's (none)."""
+    from hfvg.show_profile import neutral_profile, resolve_show_profile
+    return register_flag_figures(resolve_show_profile(episode_id) if episode_id else neutral_profile())
 
 
 def flag_on(shot_meta: dict[str, Any] | None, flag: str) -> bool:

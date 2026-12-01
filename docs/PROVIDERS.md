@@ -611,13 +611,15 @@ Each shot carries `model: kling|seedance` and `tier: draft|final`. The planner r
 missing `shot_meta` refuses (canary: HTTP 422). Dry: warning only. Rules: count clause with N == `shot_meta.count`;
 locked-camera clause on exterior/water shots; real-time/no-slow-motion clause; forbidden phrases ("nothing else
 moves", "realistic wild", bare "waves", carry/hold verbs with a moose, banned-decor words); antler clause when an
-antler character is present; duck clause when the duck is present. **Clause texts and word lists are not in the
-repo**: they come from the `lint` section of the per-episode `prompt_kit.json` (or the file at
-`PROMPT_LINT_KIT_PATH`). Kit fields: `count_template` (with `{n}`), `realtime_pattern` (regex),
+antler character is present; duck clause when the duck is present (the first series' rules: an episode
+pinned to the legacy adapter, docs/SHOW-PROFILE.md "Pins"; a show sets its own in `show.json`). **Clause texts
+and word lists are not in the repo**: they come from the `lint` section of the per-episode `prompt_kit.json` of
+such an episode (or the file at `PROMPT_LINT_KIT_PATH`). Kit fields: `count_template` (with `{n}`), `realtime_pattern` (regex),
 `locked_camera_clause`, `antler_clause`, `antler_characters`, `duck_clause`, `duck_characters`, `banned_decor`,
 optional `forbidden_phrases`, `moose_names`, `carry_verbs`. `shot_meta`: `count`, `exterior`, `water`, `characters`.
 A per-episode kit with no `lint` key, or `"lint": "default"` (draft-from-idea kits), gets the built-in default
 profile (`default_lint_kit`: content-policy terms, "nothing else moves", the clip motion rules, the kit's
 continuity locks; no series clauses; docs/CONTENT-POLICY.md "Built-in default profile"); any other `lint` value
-refuses. A kit that cannot load refuses the live preflight and a live start (`lint_kit_problems`), and the G1
+refuses. An episode with no `show.json` and no pin gets the neutral default profile's lint (`neutral_lint_kit`);
+a `lint` object in its kit is refused with the way out (a `show.json`, or a pin). A kit that cannot load refuses the live preflight and a live start (`lint_kit_problems`), and the G1
 plan carries `prompt_lint` (`lint_summary`: profile, kit error, per-shot problems).

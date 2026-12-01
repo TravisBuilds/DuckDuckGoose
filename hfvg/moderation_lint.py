@@ -28,7 +28,13 @@ from typing import Any
 
 from hfvg.compat import legacy_show
 from hfvg.playbook import PlaybookValidator
-from hfvg.show_profile import ROUTING_RULE, ShowProfile, ShowProfileError, resolve_show_profile
+from hfvg.show_profile import (
+    ROUTING_RULE,
+    ShowProfile,
+    ShowProfileError,
+    neutral_profile,
+    resolve_show_profile,
+)
 
 HARD_RULES_ENV = "HFVG_PLAYBOOK_HARD_RULES"
 WORLD_REFS_ENV = "HFVG_PLAYBOOK_WORLD_REFS"
@@ -44,7 +50,7 @@ def _csv_env(name: str) -> list[str]:
 
 def show_profile(profile: ShowProfile | None = None, episode_id: str | None = None) -> ShowProfile:
     """The profile whose rules run: ``profile``, else the episode's (a show.json that does not load
-    raises ModerationLintError), else the legacy adapter's."""
+    raises ModerationLintError), else the neutral default profile."""
     if profile is not None:
         return profile
     if episode_id:
@@ -52,7 +58,7 @@ def show_profile(profile: ShowProfile | None = None, episode_id: str | None = No
             return resolve_show_profile(episode_id)
         except ShowProfileError as e:
             raise ModerationLintError(f"Show profile does not load: {e}") from e
-    return legacy_show.series_profile()
+    return neutral_profile()
 
 
 def rule_names(profile: ShowProfile) -> list[str]:
@@ -135,7 +141,7 @@ def evaluate(
      "hard_violations": [...], "advisory_violations": [...],
      "decision": "pass" | "advisory" | "refuse" | "would_refuse", "live": bool}
 
-    The rules are those of ``profile`` (else the episode's show profile, else the legacy adapter's).
+    The rules are those of ``profile`` (else the episode's show profile, else the neutral default profile's).
     Live + any hard violation raises ModerationLintError (the record is attached as ``.record``).
     """
     profile = show_profile(profile, episode_id)

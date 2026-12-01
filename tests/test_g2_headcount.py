@@ -15,14 +15,18 @@ from pathlib import Path
 
 import pytest
 
+from hfvg.compat import legacy_show
 from hfvg.compat.species_counter import FakeAnimalCounter, expected_cast
 from hfvg.qc.g2_headcount import (
     ReviewerHeadcountCounter, check_still_headcount, g2_headcount_report, load_headcounts,
     record_headcount,
 )
+from hfvg.qc.headcount import register_flag_figures
+from tests.lint_helpers import pin_first_series
 
 CAPY3 = {"count": 3, "characters": ["R", "H", "M"], "duck": False}
 DUCK_FAMILY = {"count": 3, "characters": ["D", "R", "H", "M"], "duck": True}
+SERIES_FIGURES = register_flag_figures(legacy_show.series_profile())  # the first series' duck host
 # Two people and a robot of a show's cast library
 NIGHT_SHIFT = {"count": 3, "cast": [
     {"character": "ana", "version": 1, "name": "Ana", "clause": "Ana: a woman in a yellow raincoat.", "locked": True},
@@ -63,9 +67,11 @@ async def test_extra_other_animal_fails_on_total(tmp_path):
 @pytest.mark.asyncio
 async def test_missing_or_extra_duck_fails(tmp_path):
     p = _still(tmp_path)
-    no_duck = await check_still_headcount(FakeAnimalCounter({"cast": 3, "duck": 0, "animal": 3}), p, DUCK_FAMILY)
+    no_duck = await check_still_headcount(FakeAnimalCounter({"cast": 3, "duck": 0, "animal": 3}), p, DUCK_FAMILY,
+                                          flag_figures=SERIES_FIGURES)
     assert no_duck["status"] == "FAIL" and "duck: expected 1, counted 0" in no_duck["reason"]
-    extra = await check_still_headcount(FakeAnimalCounter({"cast": 3, "duck": 1, "animal": 4}), p, CAPY3)
+    extra = await check_still_headcount(FakeAnimalCounter({"cast": 3, "duck": 1, "animal": 4}), p, CAPY3,
+                                        flag_figures=SERIES_FIGURES)
     # a shot without the duck host does not list it: the duck is one unexpected figure
     assert extra["status"] == "FAIL" and "unexpected figures: expected 0, counted 1" in extra["reason"]
 
@@ -73,7 +79,8 @@ async def test_missing_or_extra_duck_fails(tmp_path):
 @pytest.mark.asyncio
 async def test_matching_cast_passes(tmp_path):
     p = _still(tmp_path)
-    res = await check_still_headcount(FakeAnimalCounter({"cast": 3, "duck": 1, "animal": 4}), p, DUCK_FAMILY)
+    res = await check_still_headcount(FakeAnimalCounter({"cast": 3, "duck": 1, "animal": 4}), p, DUCK_FAMILY,
+                                      flag_figures=SERIES_FIGURES)
     assert res["status"] == "PASS", res
 
 
@@ -210,6 +217,13 @@ async def api(tmp_path, monkeypatch):
     await client.aclose()
 
 
+def _first_series(tmp_path, ep="ep42"):
+    """Make ``ep`` an episode of the first series (pinned to the legacy adapter): its host is a flag
+    figure and the older form's flag count is spelled duck."""
+    (tmp_path / "eps" / ep).mkdir(parents=True, exist_ok=True)
+    pin_first_series(ep)
+
+
 def _wire(api_main, handle):
     from types import SimpleNamespace
     from unittest.mock import MagicMock
@@ -271,6 +285,7 @@ async def test_api_g2_approve_not_blocked_by_needs_review_and_fails_closed_when_
 @pytest.mark.asyncio
 async def test_api_takes_a_count_per_cast_id_and_refuses_a_mixed_or_incomplete_form(api, tmp_path):
     api_main, client = api
+    _first_series(tmp_path)
     _still(tmp_path, "V12", 2)
     handle = _Handle(_versions(V12=2), {"V12": {"shot_meta": NIGHT_SHIFT}})
     _wire(api_main, handle)
@@ -308,6 +323,7 @@ async def test_api_takes_a_count_per_cast_id_and_refuses_a_mixed_or_incomplete_f
 @pytest.mark.asyncio
 async def test_api_takes_flag_counts_as_the_neutral_spelling_of_the_older_form(api, tmp_path):
     api_main, client = api
+    _first_series(tmp_path)
     _still(tmp_path, "V12", 2)
     _wire(api_main, _Handle(_versions(V12=2), {"V12": {"shot_meta": CAPY3}}))
     url = "/api/episodes/ep42/shots/V12/headcount"
@@ -351,6 +367,7 @@ async def test_api_refuses_a_figure_id_the_still_does_not_declare_when_it_is_rec
     A count stored before the plan changed is still read at G2 (the test above)."""
     api_main, client = api
     eps = tmp_path / "eps"
+    _first_series(tmp_path)
     _still(tmp_path, "V12", 2)
     _wire(api_main, _Handle(_versions(V12=2), {"V12": {"shot_meta": NIGHT_SHIFT}}))
     url = "/api/episodes/ep42/shots/V12/headcount"

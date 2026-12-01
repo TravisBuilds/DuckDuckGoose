@@ -31,14 +31,24 @@
 - cast sheet reopen (``CAST_SHEET_REOPEN_MIGRATION``, docs/CAST.md): an admin replacing the sheet
   pictures of a locked look: whether the look's sheet is reopened, who reopened it, when, and which
   pictures it archived. A new table only; a version without a row is not reopened.
+- show profile pins (``SHOW_PROFILE_PINS_MIGRATION``, docs/SHOW-PROFILE.md): an episode without a
+  show.json gets the neutral default profile, and only a pin selects the legacy adapter. Once, the
+  episodes that had started a run (they have budget lines) while the adapter was the fallback are
+  pinned to it in their folders, so they finish with the profile they started with. No table or row
+  is changed; the version row records that the pins were written.
 """
 
+import asyncio
+import logging
+import re
 import sqlite3
 from datetime import datetime, timezone
 
 import aiosqlite
 
 from hfvg.users import LEGACY_USER_ID
+
+logger = logging.getLogger(__name__)
 
 CAST_LIBRARY_MIGRATION = "2026-11-cast-library-v1"
 
@@ -775,6 +785,60 @@ async def migrate_reference_sheets(db_path: str) -> bool:
     return await _apply(db_path, REFERENCE_SHEETS_MIGRATION, REFERENCE_SHEETS_SQL)
 
 
+SHOW_PROFILE_PINS_MIGRATION = "2026-12-show-profile-pins-v1"
+SHOW_PROFILE_PIN_REASON = "started a run while an episode without a show.json got the legacy adapter"
+# an id that names one folder under EPISODES_DIR (the API's ids all do; other ledger ids are skipped)
+_FOLDER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+
+
+def started_legacy_episodes(conn: sqlite3.Connection) -> list[str]:
+    """The episodes SHOW_PROFILE_PINS_MIGRATION pins: those with budget lines (they started a run) that
+    the old fallback read through the legacy adapter (hfvg.show_profile.started_before_neutral_default)."""
+    from hfvg.show_profile import started_before_neutral_default
+
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'budget_lines'").fetchone():
+        return []
+    started = [row[0] for row in conn.execute("SELECT DISTINCT episode_id FROM budget_lines ORDER BY episode_id")]
+    return [episode_id for episode_id in started
+            if isinstance(episode_id, str) and _FOLDER_ID.fullmatch(episode_id)
+            and started_before_neutral_default(episode_id)]
+
+
+def apply_show_profile_pins_sync(conn: sqlite3.Connection) -> list[str] | None:
+    """SHOW_PROFILE_PINS_MIGRATION on an open sqlite3 connection: pin every episode of
+    :func:`started_legacy_episodes` to the legacy adapter. Returns the episodes pinned now, None when
+    the migration was already applied. A pin that cannot be written raises before the version row is
+    recorded, so the next start tries again."""
+    from hfvg.show_profile import write_pin
+
+    conn.execute(SCHEMA_MIGRATIONS_SQL)
+    if conn.execute("SELECT 1 FROM schema_migrations WHERE version = ?", (SHOW_PROFILE_PINS_MIGRATION,)).fetchone():
+        return None
+    pinned = []
+    for episode_id in started_legacy_episodes(conn):
+        write_pin(episode_id, reason=SHOW_PROFILE_PIN_REASON, pinned_by=f"migration {SHOW_PROFILE_PINS_MIGRATION}")
+        pinned.append(episode_id)
+    conn.execute("INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                 (SHOW_PROFILE_PINS_MIGRATION, _now_iso()))
+    conn.commit()
+    if pinned:
+        logger.warning("Pinned %d episode(s) that started under the legacy adapter to it: %s", len(pinned),
+                       ", ".join(pinned))
+    return pinned
+
+
+async def migrate_show_profile_pins(db_path: str) -> list[str] | None:
+    """SHOW_PROFILE_PINS_MIGRATION (apply_show_profile_pins_sync); run by the API and the worker before
+    either reads a show profile. The episodes pinned now, None when already applied."""
+    def run() -> list[str] | None:
+        conn = sqlite3.connect(db_path, uri=True)
+        try:
+            return apply_show_profile_pins_sync(conn)
+        finally:
+            conn.close()
+    return await asyncio.to_thread(run)
+
+
 async def run_all_migrations(db_path: str):
     """Run all pending migrations."""
     await migrate_add_user_tracking(db_path)
@@ -788,3 +852,4 @@ async def run_all_migrations(db_path: str):
     await migrate_cast_sheet_pose(db_path)
     await migrate_cast_sheet_reopen(db_path)
     await migrate_reference_sheets(db_path)
+    await migrate_show_profile_pins(db_path)

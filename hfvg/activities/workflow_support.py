@@ -90,7 +90,7 @@ async def parse_beatmap_activity(
 
 
 def _parse_and_plan(beatmap_path: str | None, episode_id: str | None, require_shot_data: bool) -> dict:
-    # the beatmap's character codes are the episode's show data (no episode: the legacy codes)
+    # the beatmap's character codes are the episode's show data (no episode: the neutral default's, none)
     profile = episode_profile(episode_id) if episode_id else None
     if beatmap_path:
         shots = _parse_beatmap(beatmap_path, profile)

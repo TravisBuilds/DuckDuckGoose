@@ -24,12 +24,17 @@ from pathlib import Path
 from typing import Any
 
 from hfvg.cast_prompt import parse_cast_request, parse_props_request
-from hfvg.compat import legacy_show
 from hfvg.paths import episode_dir
 from hfvg.qc.clip_constraints import ConstraintError, validate_constraints
 from hfvg.qc.continuity import ContinuityError, validate_hard_checks
 from hfvg.routing import MODELS
-from hfvg.show_profile import FLAG_TYPES, ShowProfile, ShowProfileError, resolve_show_profile
+from hfvg.show_profile import (
+    FLAG_TYPES,
+    ShowProfile,
+    ShowProfileError,
+    neutral_profile,
+    resolve_show_profile,
+)
 
 
 class ShotDataError(ValueError):
@@ -124,8 +129,8 @@ def shot_roles(characters: list[str], cast: list[dict], profile: ShowProfile) ->
 
 def parse_shots(data: Any, profile: ShowProfile | None = None) -> dict[str, dict[str, Any]]:
     """Validate shots.json content and return {shot_id: normalized plan fields}. ``profile``: the show
-    whose shot flags and roles are read (None: the legacy adapter's)."""
-    profile = profile if profile is not None else legacy_show.series_profile()
+    whose shot flags and roles are read (None: the neutral default profile, which has none)."""
+    profile = profile if profile is not None else neutral_profile()
     items = data.get("shots") if isinstance(data, dict) else None
     if not isinstance(items, list) or not items:
         raise ShotDataError("shots.json must contain a non-empty 'shots' list")

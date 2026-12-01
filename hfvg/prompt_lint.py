@@ -8,10 +8,12 @@ the continuity locks the submit injects. Every clause text and message is show d
 hardcoded here.
 
 Where an episode's rules come from (:func:`resolve_lint_kit`): its ``show.json`` lint; else the file
-named by ``PROMPT_LINT_KIT_PATH``; else the ``HFVG_SHOW_PROFILE_PATH`` profile's lint; else the
-episode's ``prompt_kit.json``, read by the legacy adapter (hfvg.compat.legacy_show) exactly as before:
-a ``"lint"`` object is the kit's own rules, no ``"lint"`` key or ``"lint": "default"`` the built-in
-default profile (:func:`default_lint_kit`: content-policy terms and the motion rules, no series clauses).
+named by ``PROMPT_LINT_KIT_PATH`` or, for an episode pinned to the legacy adapter
+(hfvg.show_profile.write_pin), its ``prompt_kit.json``, read by the adapter (hfvg.compat.legacy_show)
+exactly as before: a ``"lint"`` object is the kit's own rules, no ``"lint"`` key or ``"lint": "default"``
+the adapter's default profile (:func:`default_lint_kit`); else the ``HFVG_SHOW_PROFILE_PATH`` profile's
+lint; else the neutral default profile's lint (content-policy terms and the motion rules, no show's
+clauses) with the kit's continuity locks.
 
 shot_meta keys: ``count`` (int), ``exterior`` / ``water`` (bool), ``characters`` (list[str]), the
 show's shot flags (``flags.<name>``, or top-level for the legacy layout), optional ``cast`` /
@@ -38,7 +40,9 @@ from hfvg.show_profile import (
     LintRules,
     ShowProfileError,
     declared_source,
+    episode_pin,
     evaluate_when,
+    neutral_profile,
     resolve_show_profile,
 )
 
@@ -56,8 +60,8 @@ class PromptLintError(ValueError):
 @dataclass(frozen=True)
 class LintKit:
     """The lint rules one episode's prompts are checked against. ``profile``: ``"kit"`` (a
-    prompt_kit.json ``"lint"`` object), ``"default"`` (:func:`default_lint_kit`) or ``"show"`` (a show
-    profile's lint)."""
+    prompt_kit.json ``"lint"`` object), ``"default"`` (:func:`neutral_lint_kit`, or for a pinned episode
+    :func:`default_lint_kit`) or ``"show"`` (a show profile's lint)."""
     rules: LintRules = field(default_factory=LintRules)
     profile: str = "kit"
 
@@ -97,11 +101,20 @@ class LintKit:
 
 
 def default_lint_kit(continuity_locks: Any = None) -> LintKit:
-    """The built-in default profile, for kits written without lint rules of their own (free-form prompts):
+    """The legacy adapter's default profile, for the kits of pinned episodes and lint overrides written
+    without lint rules of their own (free-form prompts):
     the content-policy terms (docs/CONTENT-POLICY.md hard-stop terms plus the still precheck's banned
     words), "nothing else moves", the clip motion rules and the kit's continuity locks (GAP-40), with
     the legacy adapter's flag clauses and style split. No count, real-time or locked-camera clause."""
     return LintKit(rules=legacy_show.default_lint_rules(continuity_locks), profile=DEFAULT_LINT_PROFILE)
+
+
+def neutral_lint_kit(continuity_locks: Any = None) -> LintKit:
+    """The default profile of an episode with no show profile, pin or override: the neutral default
+    profile's lint (the content-policy terms, "nothing else moves", the clip motion rules; no show's
+    clauses, flags or style rules) with the kit's continuity locks."""
+    locks = legacy_show.build_locks(legacy_show.parse_locks(continuity_locks or []))
+    return LintKit(rules=replace(neutral_profile().lint, continuity_locks=locks), profile=DEFAULT_LINT_PROFILE)
 
 
 def applicable_locks(shot_meta: dict[str, Any] | None, kit: LintKit, kind: str) -> list[dict]:
@@ -302,19 +315,27 @@ def lint_prompt(prompt: str, shot_meta: dict[str, Any], kit: LintKit) -> None:
 
 
 def resolve_lint_kit(episode_id: str) -> tuple[LintKit, str | None]:
-    """(kit, notice): the episode's lint kit, and a notice when the built-in default profile
-    applies only because the per-episode prompt_kit.json has no "lint" key (None otherwise).
+    """(kit, notice): the episode's lint kit, and a notice when a default profile applies only
+    because the per-episode prompt_kit.json has no "lint" key (None otherwise).
 
     The episode's show.json lint; else the PROMPT_LINT_KIT_PATH file (a bare lint section or a full
-    kit); else the HFVG_SHOW_PROFILE_PATH profile's lint; else <EPISODES_DIR>/<episode>/prompt_kit.json.
-    A kit's "lint" object is its own rules; ``"lint": "default"`` (or, per-episode, no "lint" key) is
-    :func:`default_lint_kit`. Raises PromptLintError for a missing or unreadable kit, any other "lint"
-    value, an override with no lint rules, or a show profile that does not load.
+    kit) or, for an episode pinned to the legacy adapter, <EPISODES_DIR>/<episode>/prompt_kit.json:
+    a kit's "lint" object is its own rules, ``"lint": "default"`` (or, per-episode, no "lint" key)
+    :func:`default_lint_kit`; else the HFVG_SHOW_PROFILE_PATH profile's lint; else the neutral default
+    profile's lint with the continuity locks of the episode's prompt_kit.json (:func:`neutral_lint_kit`).
+    Raises PromptLintError for a missing or unreadable kit, any other "lint" value, an override with
+    no lint rules, or a show profile or pin that does not load.
     """
     declared = declared_source(episode_id)
     override = os.getenv("PROMPT_LINT_KIT_PATH", "").strip()
     if declared == "episode" or (declared == "env" and not override):
         return _show_kit(episode_id), None
+    try:
+        pinned = episode_pin(episode_id) is not None
+    except ShowProfileError as e:
+        raise PromptLintError(f"Show profile does not load: {e}") from e
+    if not pinned and not override:
+        return _neutral_kit(episode_id)
     if override:
         path = Path(override)
     else:
@@ -372,6 +393,32 @@ def _show_kit(episode_id: str) -> LintKit:
     return LintKit(rules=rules, profile=SHOW_LINT_PROFILE)
 
 
+def _neutral_kit(episode_id: str) -> tuple[LintKit, str | None]:
+    """An episode with no show profile, pin or override: the neutral default profile's lint
+    (content-policy terms, "nothing else moves", the motion rules; no show's clauses) with the
+    continuity locks of its prompt_kit.json. A "lint" object in the kit is refused, not dropped: the
+    kit's own rules run only from a show.json or for an episode pinned to the legacy adapter."""
+    path = episode_dir(episode_id) / "prompt_kit.json"
+    if not path.is_file():
+        raise PromptLintError(f"No prompt lint kit found for {episode_id} (looked at {path})")
+    data = _read_kit(path)
+    if isinstance(data.get("lint"), dict):
+        raise PromptLintError(
+            f"Prompt lint kit {path} has its own \"lint\" rules but the episode has no show profile: put them in "
+            f"the \"lint\" of a show.json in the episode's folder (docs/SHOW-PROFILE.md), or pin the episode to "
+            f"the legacy adapter (hfvg show-profile pin {episode_id})")
+    if data.get("lint", DEFAULT_LINT_PROFILE) != DEFAULT_LINT_PROFILE:
+        raise PromptLintError(f"Prompt lint kit {path}: \"lint\" must be \"{DEFAULT_LINT_PROFILE}\" (an episode "
+                              f"without a show profile gets the default lint), got {json.dumps(data['lint'])}")
+    notice = None if "lint" in data else _no_lint_notice(path)
+    return neutral_lint_kit(data.get("continuity_locks")), notice
+
+
+def _no_lint_notice(path: Path) -> str:
+    return (f"Prompt lint kit {path} has no 'lint' section: the built-in default lint profile applies "
+            "(content-policy terms and motion rules, no series clauses)")
+
+
 def _default_profile(path: Path, data: dict, override: bool) -> tuple[LintKit, str | None]:
     """A kit without a "lint" object: the default profile when it asks for it (or, per-episode,
     has no "lint" key at all), else the error the kit has always raised."""
@@ -380,9 +427,7 @@ def _default_profile(path: Path, data: dict, override: bool) -> tuple[LintKit, s
                               f"\"{DEFAULT_LINT_PROFILE}\" (the built-in default profile), got {json.dumps(data['lint'])}")
     if "lint" not in data and override:
         raise PromptLintError(f"Prompt lint kit {path} has no 'lint' section")
-    notice = None if "lint" in data else (
-        f"Prompt lint kit {path} has no 'lint' section: the built-in default lint profile applies "
-        "(content-policy terms and motion rules, no series clauses)")
+    notice = None if "lint" in data else _no_lint_notice(path)
     # GAP-40: the kit's top-level continuity locks apply to the default profile too
     return default_lint_kit(data.get("continuity_locks")), notice
 

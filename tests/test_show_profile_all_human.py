@@ -18,7 +18,7 @@ import pytest
 from PIL import Image
 
 from hfvg import show_profile
-from hfvg.show_profile import ShowProfileError, evaluate_when, resolve_show_profile
+from hfvg.show_profile import PIN_FILE, ShowProfileError, evaluate_when, resolve_show_profile, write_pin
 from tests.test_retry_prompt_preflight import client  # noqa: F401  (fixture)
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "shows" / "human_satire"
@@ -187,8 +187,11 @@ def test_the_beatmap_reads_the_shows_character_codes(satire):
     assert build_prompt_from_shot(shots["S02"]).startswith("candidate with C1, C2 MEDIUM.")
     assert build_prompt_from_shot(shots["S01"]).startswith("WIDE, locked.")
     assert not species_words(json.dumps([build_prompt_from_shot(s) for s in shots.values()]))
-    # the same rows read without a profile keep the legacy layout
-    assert {s["duck_role"] for s in parse_beatmap(satire / "BEATMAP.md")} == {"absent"}
+    # the same rows read with the legacy adapter's profile keep the legacy layout; without a profile
+    # they get the neutral default's, which has no codes
+    from hfvg.compat import legacy_show
+    assert {s["duck_role"] for s in parse_beatmap(satire / "BEATMAP.md", legacy_show.series_profile())} == {"absent"}
+    assert not [s for s in parse_beatmap(satire / "BEATMAP.md") if "duck_role" in s or "roles" in s]
 
 
 def test_the_lint_runs_the_shows_rules_with_its_own_messages(satire):
@@ -347,7 +350,8 @@ async def test_members_read_the_show_profile_an_episode_gets(studio, satire):
     body = member.get(f"/api/episodes/{EP}/show-profile").json()
     profile = resolve_show_profile(EP)
     gate_policy = {"from": "neutral", "series": "Neutral default", "errors": []}
-    assert body == {"episode_id": EP, "ok": True, **profile.summary(), "gate_policy": gate_policy, "errors": []}
+    assert body == {"episode_id": EP, "ok": True, **profile.summary(), "pin": None, "gate_policy": gate_policy,
+                    "errors": []}
     assert body["source"] == "episode" and body["digest"] == profile.digest
     assert body["body_presets"] == {"seated_desk": "Seated at a desk"}
     assert body["shot_flags"] == ["on_camera"] and body["identity_profiles"] == ["invented_person"]
@@ -359,7 +363,18 @@ async def test_members_read_the_show_profile_an_episode_gets(studio, satire):
     assert broken["errors"] == ["policy.real_people must be one of ['refuse'] (docs/CONTENT-POLICY.md)"]
 
     (satire / "show.json").unlink()
-    assert member.get(f"/api/episodes/{EP}/show-profile").json()["source"] == "legacy-adapter"
+    kit_only = member.get(f"/api/episodes/{EP}/show-profile").json()
+    assert (kit_only["source"], kit_only["pin"]) == ("default", None), "no show.json and no pin: the neutral default"
+    write_pin(EP, reason="kept on the adapter", pinned_by="test")
+    pinned = member.get(f"/api/episodes/{EP}/show-profile").json()
+    assert pinned["source"] == "legacy-adapter" and pinned["ok"] is True and pinned["pin"] is not None
+    assert (pinned["pin"]["profile"], pinned["pin"]["reason"], pinned["pin"]["pinned_by"]) == (
+        "legacy-adapter", "kept on the adapter", "test")
+    (satire / PIN_FILE).write_text(json.dumps({"schema": "hfvg.show-pin/1", "profile": "first-series"}))
+    broken = member.get(f"/api/episodes/{EP}/show-profile").json()
+    assert broken["ok"] is False and broken["source"] is None and broken["where"].endswith(PIN_FILE)
+    assert broken["errors"] and "profile" in broken["errors"][0]
+    (satire / PIN_FILE).unlink()
     for name in ("prompt_kit.json", "shots.json"):
         (satire / name).unlink()
     assert member.get(f"/api/episodes/{EP}/show-profile").json()["source"] == "default"

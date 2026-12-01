@@ -1,5 +1,7 @@
 """Built-in default prompt lint profile: a prompt kit without a "lint" section (draft-from-idea,
-free-form uploads) or with ``"lint": "default"`` is linted by the default profile, not refused.
+free-form uploads) or with ``"lint": "default"`` is linted by the default profile, not refused. An
+episode without a show profile gets the neutral default (``neutral_lint_kit``); an episode pinned to the
+legacy adapter gets the adapter's (``default_lint_kit``), and only its kit may carry a "lint" object.
 
 The free-form fixture (tests/fixtures/freeform_episode) mirrors a real draft-from-idea upload:
 17 free-form shots, count 1 everywhere (crowd shots included), no count or real-time phrasing.
@@ -27,9 +29,11 @@ from hfvg.prompt_lint import (
     lint_summary,
     lint_violations,
     load_lint_kit,
+    neutral_lint_kit,
     resolve_lint_kit,
 )
 from hfvg.shot_data import parse_shots
+from hfvg.show_profile import write_pin
 from tests.lint_helpers import SYNTHETIC_LINT_KIT, acapture, capture, lint_meta, lint_ok
 from tests.test_prompt_lint import _live_db
 
@@ -54,6 +58,12 @@ def _write_kit(ep: str, kit) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(kit), encoding="utf-8")
     return path
+
+
+def _pin(ep: str) -> None:
+    """Pin the episode to the legacy adapter (an episode of the first series): its prompt_kit.json's
+    "lint" is read as it always was."""
+    write_pin(ep, reason="an episode of the first series", pinned_by="test")
 
 
 def _gate(ep: str, plan: dict, kind: str):
@@ -94,6 +104,7 @@ def test_freeform_draft_kit_and_shots_pass_the_default_profile_with_zero_hits(ep
 
 def test_the_same_shots_fail_every_shot_under_a_series_kit(episodes):
     _write_kit("ep98x", {**FREEFORM_KIT, "lint": SYNTHETIC_LINT_KIT})
+    _pin("ep98x")
     summary = lint_summary("ep98x", FREEFORM_PLANS)
     assert summary["profile"] == "kit" and summary["notice"] is None and summary["ok"] is False
     assert sorted(summary["shots"]) == sorted(FREEFORM_PLANS)
@@ -146,38 +157,42 @@ async def test_live_still_with_a_hard_stop_term_is_refused_before_any_spend(tmp_
 
 # ---------------------------------------------------------------- what the default profile checks
 
+DEFAULT_KITS = {"neutral": neutral_lint_kit(), "pinned": default_lint_kit()}
+
+
 def test_default_profile_requires_no_series_clauses():
-    kit = default_lint_kit()
-    for meta in (lint_meta(), lint_meta(count=0), lint_meta(count=5, exterior=True, water=True, characters=["A"])):
-        assert lint_violations(FREE, meta, kit) == [], meta
-        assert clip_lint_violations(FREE, meta, kit) == [], meta
-    # series style rules stay with the kits that ask for them
-    for prompt in ("Big waves roll in under a grey sky.", "Photorealistic wildlife grazes by the road.",
-                   "The moose is carrying a crate.", "A lantern glows under the gazebo."):
-        assert lint_violations(prompt, lint_meta(), kit) == [], prompt
+    for name, kit in DEFAULT_KITS.items():
+        for meta in (lint_meta(), lint_meta(count=0),
+                     lint_meta(count=5, exterior=True, water=True, characters=["A"])):
+            assert lint_violations(FREE, meta, kit) == [], (name, meta)
+            assert clip_lint_violations(FREE, meta, kit) == [], (name, meta)
+        # series style rules stay with the kits that ask for them
+        for prompt in ("Big waves roll in under a grey sky.", "Photorealistic wildlife grazes by the road.",
+                       "The moose is carrying a crate.", "A lantern glows under the gazebo."):
+            assert lint_violations(prompt, lint_meta(), kit) == [], (name, prompt)
 
 
 @pytest.mark.parametrize("term", sorted(HARD_STOP))
 def test_default_profile_refuses_every_hard_stop_term(term):
-    kit = default_lint_kit()
     prompt = f"A poster in the shop window reads {term.upper()} in red letters."
     expected = f"content-policy hard-stop term: {term!r} (docs/CONTENT-POLICY.md)"
-    assert expected in lint_violations(prompt, lint_meta(), kit)
-    assert expected in clip_lint_violations(prompt, lint_meta(), kit)
+    for name, kit in DEFAULT_KITS.items():
+        assert expected in lint_violations(prompt, lint_meta(), kit), name
+        assert expected in clip_lint_violations(prompt, lint_meta(), kit), name
 
 
 def test_hard_stop_terms_are_read_as_whole_words_like_the_moderation_ladder():
     from hfvg.activities.moderation_recovery import hard_stop_terms
 
-    kit = default_lint_kit()
-    for prompt in ("A comet barely visible to the naked-eye observer.", "They speak intimately by the fire.",
-                   "A documentary about sexuality education."):
-        assert hard_stop_terms(prompt) == [] and lint_violations(prompt, lint_meta(), kit) == [], prompt
-    two = lint_violations("A nude statue beside a sensual mural.", lint_meta(), kit)
-    assert [p for p in two if "hard-stop" in p] == [
-        "content-policy hard-stop term: 'nude' (docs/CONTENT-POLICY.md)",
-        "content-policy hard-stop term: 'sensual' (docs/CONTENT-POLICY.md)",
-    ]
+    for name, kit in DEFAULT_KITS.items():
+        for prompt in ("A comet barely visible to the naked-eye observer.", "They speak intimately by the fire.",
+                       "A documentary about sexuality education."):
+            assert hard_stop_terms(prompt) == [] and lint_violations(prompt, lint_meta(), kit) == [], (name, prompt)
+        two = lint_violations("A nude statue beside a sensual mural.", lint_meta(), kit)
+        assert [p for p in two if "hard-stop" in p] == [
+            "content-policy hard-stop term: 'nude' (docs/CONTENT-POLICY.md)",
+            "content-policy hard-stop term: 'sensual' (docs/CONTENT-POLICY.md)",
+        ], name
 
 
 PRECHECK_CASES = {
@@ -198,23 +213,28 @@ async def test_default_profile_refuses_exactly_what_the_live_still_precheck_refu
 
     monkeypatch.setattr(qc.config, "DRY_RUN", False)
     precheck = await ActivityEnvironment().run(qc.precheck_still_qc, "ep99", "S01", prompt, {})
-    problems = lint_violations(prompt, lint_meta(), default_lint_kit())
-    assert bool(problems) == (not precheck["passed"]), (problems, precheck)
-    assert len(problems) <= 1, "a word in both lists is reported once"
+    for name, kit in DEFAULT_KITS.items():
+        problems = lint_violations(prompt, lint_meta(), kit)
+        assert bool(problems) == (not precheck["passed"]), (name, problems, precheck)
+        assert len(problems) <= 1, f"{name}: a word in both lists is reported once"
 
 
 def test_default_profile_keeps_the_motion_rules():
-    kit = default_lint_kit()
-    assert "forbidden phrase: 'nothing else moves'" in lint_violations(f"{FREE} Nothing else moves.", lint_meta(), kit)
-    clip = clip_lint_violations(f"{FREE} Freeze-frame on the courier.", lint_meta(), kit)
-    assert clip and "clip prompt freezes the scene" in clip[0]
+    for name, kit in DEFAULT_KITS.items():
+        assert "forbidden phrase: 'nothing else moves'" in lint_violations(f"{FREE} Nothing else moves.",
+                                                                           lint_meta(), kit), name
+        clip = clip_lint_violations(f"{FREE} Freeze-frame on the courier.", lint_meta(), kit)
+        assert clip and "clip prompt freezes the scene" in clip[0], (name, clip)
 
 
 def test_default_profile_fails_closed_on_bad_metadata_and_series_flags():
-    kit = default_lint_kit()
-    assert "shot_meta.count must be a non-negative integer" in lint_violations(FREE, lint_meta(count="1"), kit)
-    flagged = lint_violations(FREE, lint_meta(duck=True), kit)
+    for name, kit in DEFAULT_KITS.items():
+        assert "shot_meta.count must be a non-negative integer" in lint_violations(
+            FREE, lint_meta(count="1"), kit), name
+    flagged = lint_violations(FREE, lint_meta(duck=True), default_lint_kit())
     assert "lint kit has no duck_clause but shot_meta.duck is set" in flagged
+    # the neutral default has no series flags: an episode without a show profile never plans one
+    assert lint_violations(FREE, lint_meta(duck=True), neutral_lint_kit()) == []
     assert capture(PromptLintError, enforce_prompt_lint, "ep-any", FREE, None, True) is not None
 
 
@@ -234,6 +254,7 @@ def test_default_profile_applies_the_kits_top_level_continuity_locks(episodes):
 
 def test_summary_lints_the_lock_injected_prompts_like_the_submit_gate(episodes):
     _write_kit("ep77", {**FREEFORM_KIT, "lint": SYNTHETIC_LINT_KIT, "continuity_locks": LOCKS})
+    _pin("ep77")
     clean = {"prompt": lint_ok("A heron wades by the dock"), "clip_prompt": None, "shot_meta": lint_meta(),
              "pre_approved_still": None}
     bad = {**clean, "prompt": "A heron wades by the dock. Nothing else moves."}
@@ -249,6 +270,12 @@ def test_summary_lints_the_lock_injected_prompts_like_the_submit_gate(episodes):
 def test_explicit_default_profile(episodes):
     _write_kit("ep71", {**FREEFORM_KIT, "lint": "default"})
     kit, notice = resolve_lint_kit("ep71")
+    assert kit == neutral_lint_kit() and notice is None
+    assert lint_report("ep71", FREEFORM_PLANS) == {}
+    assert lint_kit_problems("ep71") == []
+    # an episode pinned to the legacy adapter gets the adapter's default profile
+    _pin("ep71")
+    kit, notice = resolve_lint_kit("ep71")
     assert kit == default_lint_kit() and notice is None
     assert lint_report("ep71", FREEFORM_PLANS) == {}
     assert lint_kit_problems("ep71") == []
@@ -256,6 +283,7 @@ def test_explicit_default_profile(episodes):
 
 def test_a_lint_object_keeps_the_kits_own_rules(episodes):
     _write_kit("ep72", {**FREEFORM_KIT, "lint": SYNTHETIC_LINT_KIT})
+    _pin("ep72")
     kit, notice = resolve_lint_kit("ep72")
     assert kit.profile == "kit" and notice is None and kit.count_template == SYNTHETIC_LINT_KIT["count_template"]
     # kits with a lint object never had content-policy term checks; they still do not
@@ -273,9 +301,13 @@ def test_override_file_without_lint_rules_is_still_refused(tmp_path, monkeypatch
     assert load_lint_kit("ep-any") == default_lint_kit()
 
 
-@pytest.mark.parametrize("value", ["strict", "", "Default", None, 1, True, ["default"]])
+LINT_VALUES = ["strict", "", "Default", None, 1, True, ["default"]]
+
+
+@pytest.mark.parametrize("value", LINT_VALUES)
 def test_any_other_lint_value_fails_closed_before_spend(episodes, value):
     _write_kit("ep73", {**FREEFORM_KIT, "lint": value})
+    _pin("ep73")
     err = capture(PromptLintError, resolve_lint_kit, "ep73")
     assert err is not None and '"lint" must be an object' in str(err) and json.dumps(value) in str(err)
     assert lint_kit_problems("ep73") == [f"prompt lint kit: {err}"]
@@ -285,10 +317,37 @@ def test_any_other_lint_value_fails_closed_before_spend(episodes, value):
     assert _gate("ep73", FREEFORM_PLANS["S01"], "still") is not None
 
 
+@pytest.mark.parametrize("value", LINT_VALUES)
+def test_any_other_lint_value_fails_closed_without_a_show_profile(episodes, value):
+    _write_kit("ep73", {**FREEFORM_KIT, "lint": value})
+    err = capture(PromptLintError, resolve_lint_kit, "ep73")
+    assert err is not None and '"lint" must be "default"' in str(err) and json.dumps(value) in str(err)
+    assert lint_kit_problems("ep73") == [f"prompt lint kit: {err}"]
+    summary = lint_summary("ep73", FREEFORM_PLANS)
+    assert summary["ok"] is False and summary["kit_error"] == str(err) and summary["profile"] is None
+    assert lint_report("ep73", FREEFORM_PLANS) == {"*": [str(err)]}
+    assert _gate("ep73", FREEFORM_PLANS["S01"], "still") is not None
+
+
 def test_a_lint_object_missing_its_rules_is_still_refused(episodes):
     _write_kit("ep74", {**FREEFORM_KIT, "lint": {}})
+    _pin("ep74")
     problems = lint_kit_problems("ep74")
     assert problems == ["prompt lint kit: Lint kit is missing required field 'count_template'"]
+
+
+@pytest.mark.parametrize("lint", [SYNTHETIC_LINT_KIT, {}], ids=["rules", "empty"])
+def test_a_lint_object_is_refused_for_an_episode_without_a_show_profile(episodes, lint):
+    path = _write_kit("ep72", {**FREEFORM_KIT, "lint": lint})
+    err = capture(PromptLintError, resolve_lint_kit, "ep72")
+    assert err is not None and str(err) == (
+        f"Prompt lint kit {path} has its own \"lint\" rules but the episode has no show profile: put them in the "
+        "\"lint\" of a show.json in the episode's folder (docs/SHOW-PROFILE.md), or pin the episode to the "
+        "legacy adapter (hfvg show-profile pin ep72)")
+    assert lint_kit_problems("ep72") == [f"prompt lint kit: {err}"]
+    summary = lint_summary("ep72", FREEFORM_PLANS)
+    assert summary["ok"] is False and summary["kit_error"] == str(err) and summary["profile"] is None
+    assert _gate("ep72", FREEFORM_PLANS["S01"], "still") is not None
 
 
 def test_missing_or_unreadable_kits_are_reported(episodes):

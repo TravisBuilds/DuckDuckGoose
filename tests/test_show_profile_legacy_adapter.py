@@ -1,9 +1,10 @@
-"""An episode of the first series (prompt_kit.json and shots.json, no show.json) gets exactly what it
-got before the show profile existed: lint and playbook messages, shot_meta keys in order, headcount
-rosters and legacy reviewer rows, character sheet prompts, judge prompts and cache keys
-(tests/legacy_goldens.py recorded them on that code). The legacy adapter that reads such an episode
-is the profile written out in examples/first-series/show.json. Synthetic text only: no network, no
-spend."""
+"""An episode of the first series (prompt_kit.json and shots.json, no show.json) pinned to the legacy
+adapter (show_profile_pin.json) gets exactly what it got before the show profile existed: lint and
+playbook messages, shot_meta keys in order, headcount rosters and legacy reviewer rows, character
+sheet prompts, judge prompts and cache keys (tests/legacy_goldens.py recorded them on that code). The
+legacy adapter that reads such an episode is the profile written out in
+examples/first-series/show.json. Without the pin the same files get the neutral default
+(tests/test_show_profile_neutral_fallback.py). Synthetic text only: no network, no spend."""
 
 from __future__ import annotations
 
@@ -45,12 +46,15 @@ def episodes(tmp_path, monkeypatch):
     return tmp_path / "eps"
 
 
-def _series_episode(episodes: Path, episode: str = "ep97", kit: dict | None = None) -> Path:
+def _series_episode(episodes: Path, episode: str = "ep97", kit: dict | None = None, *, pinned: bool = True) -> Path:
+    """An episode of the first series; ``pinned``: its folder holds the pin to the legacy adapter."""
     folder = episodes / episode
     folder.mkdir(parents=True)
     (folder / "prompt_kit.json").write_text(json.dumps(
         {"style": "synthetic style", "characters": [], "lint": SYNTHETIC_LINT_KIT} if kit is None else kit))
     (folder / "shots.json").write_text(json.dumps(HOST_SHOTS))
+    if pinned:
+        show_profile.write_pin(episode, reason="an episode of the first series", pinned_by="test")
     return folder
 
 
@@ -112,11 +116,18 @@ def test_an_episode_without_any_file_gets_the_neutral_default(episodes):
     assert profile.flag_figures == () and profile.shot_flags == () and profile.playbook.rules == ()
 
 
-def test_the_shots_and_lint_overrides_keep_an_episode_on_the_adapter(episodes, tmp_path, monkeypatch):
+def test_the_shots_and_lint_overrides_put_an_episode_on_the_adapter_only_through_its_pin(episodes, tmp_path,
+                                                                                         monkeypatch):
     shots = tmp_path / "shots.json"
     shots.write_text(json.dumps(HOST_SHOTS))
     monkeypatch.setenv("SHOTS_JSON_PATH", str(shots))
+    (episodes / "ep99").mkdir(parents=True)
+    assert show_profile.resolve_show_profile("ep99").source == "default"
+    # they did before the neutral default: an episode that started a run that way gets the pin
+    assert show_profile.started_before_neutral_default("ep99")
+    show_profile.write_pin("ep99", reason="started on the adapter", pinned_by="test")
     assert show_profile.resolve_show_profile("ep99").source == "legacy-adapter"
+    assert not show_profile.started_before_neutral_default("ep99")
 
 
 def test_the_old_counter_module_re_exports_the_compat_module_with_a_deprecation_warning(monkeypatch):

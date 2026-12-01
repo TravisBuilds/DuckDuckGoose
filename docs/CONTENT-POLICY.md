@@ -153,9 +153,10 @@ The system includes automated checks:
 1. **Prompt Lint** (`hfvg/prompt_lint.py`)
    - Runs before estimate / reserve / provider call
    - Live mode: any violation (or a missing lint kit / shot_meta) refuses; dry mode: warn only
-   - Clause texts come from the per-episode `prompt_kit.json` `"lint"` section (or `PROMPT_LINT_KIT_PATH`);
-     a kit without one (draft-from-idea and other free-form kits) gets the
-     [built-in default profile](#built-in-default-profile)
+   - Clause texts come from the episode's `show.json` `lint` (or `PROMPT_LINT_KIT_PATH`, or for an
+     episode pinned to the legacy adapter its `prompt_kit.json` `"lint"` section); an episode without
+     them (draft-from-idea and other free-form kits) gets a default profile
+     ([which rules apply](#which-rules-apply))
    - A lint kit that cannot load refuses a live start and the live preflight, before any spend; the
      G1 plan shows what the lint will refuse, per shot (`prompt_lint`)
 
@@ -242,9 +243,9 @@ Develop your own characters with unique traits:
 The rules are show data: an episode's `show.json` sets them (`lint`, [SHOW-PROFILE.md](SHOW-PROFILE.md)):
 its count clause, required clauses with the shots they apply to, near-word rules, banned words and
 continuity locks, each with its own message. None of the clauses below applies to such a show unless
-it declares it. An episode read through the legacy adapter (the first series' `prompt_kit.json`)
-keeps that series' rules, unchanged. `lint_prompt(prompt, shot_meta, kit)` then checks (exact clause
-texts come from the episode's lint kit):
+it declares it. An episode pinned to the legacy adapter (the first series' `prompt_kit.json`,
+[SHOW-PROFILE.md](SHOW-PROFILE.md#pins)) keeps that series' rules, unchanged. `lint_prompt(prompt,
+shot_meta, kit)` then checks (exact clause texts come from the episode's lint kit):
 
 1. **Count clause** matching `shot_meta.count` (kit `count_template`)
 2. **Locked-camera clause** on exterior / water shots
@@ -258,14 +259,22 @@ texts come from the episode's lint kit):
 
 ### Which rules apply
 
-An episode's `show.json` comes first. Without one, the `"lint"` value of the episode's
-`prompt_kit.json` decides (a `PROMPT_LINT_KIT_PATH` file must hold lint rules, or `"lint": "default"`):
+An episode's `show.json` comes first. Then, on a deployment that sets `PROMPT_LINT_KIT_PATH`, or
+for an episode pinned to the legacy adapter, the `"lint"` value of that kit (a `PROMPT_LINT_KIT_PATH`
+file must hold lint rules, or `"lint": "default"`) or of the episode's `prompt_kit.json` decides:
 
 | `"lint"` | Rules |
 |---|---|
 | an object | the kit's own rules above, unchanged |
 | `"default"`, or no `"lint"` key | the built-in default profile below |
 | anything else | refused (fail closed) at the live preflight, a live start and every live submit |
+
+Any other episode gets the lint of its profile: the `HFVG_SHOW_PROFILE_PATH` profile's, else the
+neutral default profile's (`neutral_lint_kit`: the built-in default profile below, except that a
+shot flagged `antler` or `duck` is not refused: the neutral profile has no such flags, so none of its
+shots carries one). Its `prompt_kit.json` may only say
+`"lint": "default"` or leave the key out: an object is refused with the way out (put the rules in the
+`lint` of a `show.json`, or pin the episode), and so is any other value.
 
 Draft-from-idea kits are written with `"lint": "default"`.
 

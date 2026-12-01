@@ -170,7 +170,15 @@ def test_a_policy_file_outside_the_show_folder_is_refused(show, name):
 
 def test_an_episode_of_the_first_series_keeps_the_deployments_policy(show):
     (show / "prompt_kit.json").write_text("{}")
+    show_profile.write_pin("ep73cook", reason="an episode of the first series", pinned_by="test")
     profile = show_profile.resolve_show_profile("ep73cook")
     assert profile.source == "legacy-adapter"
     assert show_profile.load_gate_policy(profile).policy_path == load_policy().policy_path == DEMO
     assert show_profile.gate_policy_summary(profile)["from"] == "deployment"
+
+
+def test_an_episode_with_only_a_prompt_kit_gets_the_neutral_policy(show):
+    (show / "prompt_kit.json").write_text("{}")
+    profile = show_profile.resolve_show_profile("ep73cook")
+    assert profile.source == "default"
+    assert show_profile.gate_policy_summary(profile) == {"from": "neutral", "series": "Neutral default", "errors": []}

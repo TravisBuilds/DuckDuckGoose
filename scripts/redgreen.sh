@@ -5768,6 +5768,129 @@ test_mutation 858 "QC judge line: sized with the episode's own stop percent" \
     "tests/test_episode_limits.py::test_the_qc_judge_line_is_sized_with_the_episodes_stop_percent" \
     sed -i 's/^        percent = (await ledger\.episode_settings(episode_id))\.stop_percent$/        percent = 80  # MUTATED/'
 
+# 859-882: an episode without a show.json gets the neutral default profile; a pin keeps an episode that
+# started under the legacy adapter on it (docs/SHOW-PROFILE.md)
+test_mutation 859 "show profile: an episode with a prompt kit falls back to the legacy adapter again" \
+    "hfvg/show_profile.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_an_episode_with_only_a_prompt_kit_and_shots_gets_the_neutral_default" \
+    sed -i 's|^    if folder is not None and read_pin(folder) is not None:$|    if folder is not None and (read_pin(folder) is not None or (folder / "prompt_kit.json").is_file()):  # MUTATED|'
+
+test_mutation 860 "show profile: a pin is ignored" \
+    "hfvg/show_profile.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_a_pin_puts_the_episode_on_the_legacy_adapter" \
+    sed -i 's/^    if folder is not None and read_pin(folder) is not None:$/    if False:  # MUTATED/'
+
+test_mutation 861 "show profile: a pin naming another profile is accepted" \
+    "hfvg/show_profile.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_a_pin_that_does_not_validate_raises_never_falls_back[other-profile]" \
+    sed -i 's/^    if data\.get("profile") not in PINNABLE:$/    if False:  # MUTATED/'
+
+test_mutation 862 "show profile: a pin is written next to the episode's own show.json" \
+    "hfvg/show_profile.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_write_pin_refuses_what_it_cannot_pin" \
+    sed -i 's|^    if (folder / PROFILE_FILE)\.is_file():$|    if False:  # MUTATED|'
+
+test_mutation 863 "show profile: a pin without a reason is written" \
+    "hfvg/show_profile.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_write_pin_refuses_what_it_cannot_pin" \
+    sed -i 's/^    if not reason\.strip():$/    if False:  # MUTATED/'
+
+test_mutation 864 "pins migration: episodes that read the env profile are pinned to the adapter" \
+    "hfvg/show_profile.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_the_migration_pins_nothing_when_the_env_profile_was_the_fallback" \
+    sed -i 's/^    return not os\.getenv(PROFILE_PATH_ENV, "")\.strip() and legacy_show\.has_legacy_inputs(folder)$/    return legacy_show.has_legacy_inputs(folder)  # MUTATED/'
+
+test_mutation 865 "pins migration: an episode with its own show.json or a pin is pinned again" \
+    "hfvg/show_profile.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_the_migration_pins_the_episodes_that_started_under_the_adapter_once" \
+    sed -i 's|^    if not folder\.is_dir() or (folder / PROFILE_FILE)\.is_file() or (folder / PIN_FILE)\.is_file():$|    if not folder.is_dir():  # MUTATED|'
+
+test_mutation 866 "pins migration: runs again at every start" \
+    "hfvg/migrations.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_the_migration_pins_the_episodes_that_started_under_the_adapter_once" \
+    sed -i 's/^    if conn\.execute("SELECT 1 FROM schema_migrations WHERE version = ?", (SHOW_PROFILE_PINS_MIGRATION,))\.fetchone():$/    if False:  # MUTATED/'
+
+test_mutation 867 "pins migration: a pin that cannot be written is skipped and the migration recorded" \
+    "hfvg/migrations.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_a_pin_that_cannot_be_written_leaves_the_migration_to_run_again" \
+    sed -i 's/^        \(write_pin(episode_id, reason=SHOW_PROFILE_PIN_REASON, .*\)$/        with __import__("contextlib").suppress(OSError): \1  # MUTATED/'
+
+test_mutation 868 "API start: the pins migration is not run" \
+    "hfvg/migrations.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_the_api_start_migrations_pin_the_started_episodes" \
+    sed -i 's/^    await migrate_show_profile_pins(db_path)$/    pass  # MUTATED/'
+
+test_mutation 869 "worker: the pins migration is not run before it connects" \
+    "hfvg/worker.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_the_worker_pins_the_started_episodes_before_it_connects" \
+    sed -i 's/^    await migrate_show_profile_pins(config\.database_path())$/    pass  # MUTATED/'
+
+test_mutation 870 "prompt lint: an episode without a show profile or pin compiles its kit as before" \
+    "hfvg/prompt_lint.py" \
+    "tests/test_default_prompt_lint.py::test_explicit_default_profile" \
+    sed -i 's/^    if not pinned and not override:$/    if False:  # MUTATED/'
+
+test_mutation 871 "prompt lint: a kit's own lint object is dropped, not refused, without a show profile" \
+    "hfvg/prompt_lint.py" \
+    "tests/test_default_prompt_lint.py::test_a_lint_object_is_refused_for_an_episode_without_a_show_profile[rules]" \
+    sed -i -e 's/^    if isinstance(data\.get("lint"), dict):$/    if False:  # MUTATED/' \
+        -e 's/^    if data\.get("lint", DEFAULT_LINT_PROFILE) != DEFAULT_LINT_PROFILE:$/    if isinstance(data.get("lint"), str) and data["lint"] != DEFAULT_LINT_PROFILE:  # MUTATED/'
+
+test_mutation 872 "prompt lint: any lint value gets the neutral lint without a show profile" \
+    "hfvg/prompt_lint.py" \
+    "tests/test_default_prompt_lint.py::test_any_other_lint_value_fails_closed_without_a_show_profile[strict]" \
+    sed -i 's/^    if data\.get("lint", DEFAULT_LINT_PROFILE) != DEFAULT_LINT_PROFILE:$/    if False:  # MUTATED/'
+
+test_mutation 873 "prompt lint: the neutral lint drops the kit's continuity locks" \
+    "hfvg/prompt_lint.py" \
+    "tests/test_default_prompt_lint.py::test_default_profile_applies_the_kits_top_level_continuity_locks" \
+    sed -i 's/^    return neutral_lint_kit(data\.get("continuity_locks")), notice$/    return neutral_lint_kit(), notice  # MUTATED/'
+
+test_mutation 874 "shot data: shots read without a profile carry the first series' flags again" \
+    "hfvg/shot_data.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_the_readers_without_a_profile_get_the_neutral_default" \
+    sed -i 's/^    profile = profile if profile is not None else neutral_profile()$/    profile = profile if profile is not None else __import__("hfvg.compat.legacy_show", fromlist=["series_profile"]).series_profile()  # MUTATED/'
+
+test_mutation 875 "beatmap parser: rows read without a profile get the first series' codes again" \
+    "hfvg/episode_parser.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_the_readers_without_a_profile_get_the_neutral_default" \
+    sed -i 's/^        profile = neutral_profile()$/        return legacy_show.CHARACTER_CODES, legacy_show.ROLE_PREFIX  # MUTATED/'
+
+test_mutation 876 "moderation lint: no episode means the first series' profile again" \
+    "hfvg/moderation_lint.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_the_readers_without_a_profile_get_the_neutral_default" \
+    sed -i 's/^    return neutral_profile()$/    return legacy_show.series_profile()  # MUTATED/'
+
+test_mutation 877 "headcount: no episode registers the first series' flag figures again" \
+    "hfvg/qc/headcount.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_the_readers_without_a_profile_get_the_neutral_default" \
+    sed -i 's/ if episode_id else neutral_profile())$/ if episode_id else __import__("hfvg.compat.legacy_show", fromlist=["series_profile"]).series_profile())  # MUTATED/'
+
+test_mutation 878 "prompt validation: ambient motion without a profile uses the first series' suggestions again" \
+    "hfvg/qc/prompt_validation.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_the_readers_without_a_profile_get_the_neutral_default" \
+    sed -i 's/^        profile = neutral_profile()$/        profile = __import__("hfvg.compat.legacy_show", fromlist=["series_profile"]).series_profile()  # MUTATED/'
+
+test_mutation 879 "edit plan: reused clips without a profile carry the first series' flags again" \
+    "hfvg/edit_plan.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_the_readers_without_a_profile_get_the_neutral_default" \
+    sed -i 's/^    profile = profile if profile is not None else neutral_profile()$/    profile = profile if profile is not None else __import__("hfvg.compat.legacy_show", fromlist=["series_profile"]).series_profile()  # MUTATED/'
+
+test_mutation 880 "CLI: pin-started writes the pins without --apply" \
+    "hfvg/cli.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_the_cli_previews_the_pins_without_writing_then_applies_them" \
+    sed -i 's/^    if apply_now:$/    if True:  # MUTATED/'
+
+test_mutation 881 "API: the show profile leaves out the episode's pin" \
+    "api/main.py" \
+    "tests/test_show_profile_all_human.py::test_members_read_the_show_profile_an_episode_gets" \
+    sed -i 's/ \*\*profile\.summary(), "pin": pin,$/ **profile.summary(), "pin": None,  # MUTATED/'
+
+test_mutation 882 "parse_beatmap_activity: a pinned episode's beatmap is parsed with the neutral default" \
+    "hfvg/activities/workflow_support.py" \
+    "tests/test_show_profile_pin_replay.py::test_the_migration_pins_a_started_run_so_its_next_parse_matches_the_history[open_run_heartbeat_timeout.json]" \
+    sed -i 's/^    profile = episode_profile(episode_id) if episode_id else None$/    profile = None  # MUTATED/'
+
 # Print final summary (no `set -e` exit here: the results file and the clean-tree check must run)
 if print_summary; then exit_code=0; else exit_code=1; fi
 

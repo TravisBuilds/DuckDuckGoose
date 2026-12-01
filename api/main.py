@@ -5476,24 +5476,28 @@ async def get_show_profile(
     studio_admin_token: str | None = Cookie(None),
 ):
     """The show profile the episode's runs read (docs/SHOW-PROFILE.md): where it comes from (``source``
-    episode | env | legacy-adapter | default), its digest, body presets, shot flags and identity
-    profile ids, the gate policy it gets; no rule text. A show.json (or the gate policy it names) that
-    does not load is reported with its problems."""
+    episode | env | legacy-adapter | default), the episode's pin to the legacy adapter (``pin``, or
+    null), its digest, body presets, shot flags and identity profile ids, the gate policy it gets; no
+    rule text. A show.json, pin (or the gate policy a show.json names) that does not load is reported
+    with its problems."""
     await verify_auth_unified(authorization, studio_admin_token, require_admin=False)
     validate_episode_id(episode_id)
     from hfvg.show_profile import (
         ShowProfileError,
         declared_source,
+        episode_pin,
         gate_policy_summary,
         resolve_show_profile,
     )
 
     try:
         profile = await asyncio.to_thread(resolve_show_profile, episode_id)
+        pin = await asyncio.to_thread(episode_pin, episode_id)
     except ShowProfileError as e:
-        return {"episode_id": episode_id, "ok": False, "source": declared_source(episode_id), "errors": e.problems}
+        return {"episode_id": episode_id, "ok": False, "source": declared_source(episode_id), "where": e.where,
+                "errors": e.problems}
     gate_policy = await asyncio.to_thread(gate_policy_summary, profile)
-    return {"episode_id": episode_id, "ok": not gate_policy["errors"], **profile.summary(),
+    return {"episode_id": episode_id, "ok": not gate_policy["errors"], **profile.summary(), "pin": pin,
             "gate_policy": gate_policy, "errors": gate_policy["errors"]}
 
 

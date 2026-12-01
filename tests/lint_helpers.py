@@ -23,6 +23,14 @@ def write_kit(path, overrides=None):
     return path
 
 
+def pin_first_series(episode_id: str) -> dict:
+    """Pin the episode (its folder under EPISODES_DIR must exist) to the legacy adapter, as an episode
+    of the first series is: its prompt_kit.json's own "lint" rules and its shots' series flags are
+    read as before show profiles. An episode without a pin gets the neutral default profile."""
+    from hfvg.show_profile import write_pin
+    return write_pin(episode_id, reason="an episode of the first series", pinned_by="tests")
+
+
 def lint_ok(text: str = "Synthetic scene", count: int = 1) -> str:
     """A prompt that satisfies the synthetic kit for an interior shot with ``count`` animals."""
     return f"{text}. Exactly {count} animals in frame. {REALTIME}"

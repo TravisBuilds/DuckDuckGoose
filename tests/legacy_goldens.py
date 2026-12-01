@@ -6,8 +6,11 @@ returns JSON-safe outputs: lint and playbook messages, ``shot_meta`` keys in ord
 rosters and the answers built from legacy reviewer rows, character sheet prompts, judge prompts and
 cache keys. ``tests/fixtures/legacy_golden/<surface>.json`` holds the values recorded on the code
 before the show profile (main 76d22d1 + PR 56; ``judge_prompts.json`` on PR 59's head bfd465a, whose
-counter labels each figure and sheet ``id (name)``): an episode without ``show.json`` goes through
-the legacy adapter and must get exactly these outputs (tests/test_show_profile_legacy_adapter.py).
+counter labels each figure and sheet ``id (name)``): an episode pinned to the legacy adapter
+(``show_profile_pin.json``, hfvg.show_profile) must get exactly these outputs, and so must an entry
+point that takes no episode when it is handed the adapter's profile
+(tests/test_show_profile_legacy_adapter.py). The episodes written here are pinned; the profile and
+flag figures handed in are ``series_profile()``'s.
 
 Record (only on that code, never to make a failing comparison pass):
 ``python -m tests.legacy_goldens``. Synthetic text only, no network, no spend.
@@ -26,6 +29,20 @@ from typing import Any, Callable
 import pytest
 
 GOLDEN_DIR = Path(__file__).parent / "fixtures" / "legacy_golden"
+
+
+def _series():
+    from hfvg.compat import legacy_show
+    return legacy_show.series_profile()
+
+
+def pin(folder: Path, mp: pytest.MonkeyPatch) -> Path:
+    """Write the episode folder's pin to the legacy adapter (an episode of the first series)."""
+    from hfvg.show_profile import write_pin
+
+    mp.setenv("EPISODES_DIR", str(folder.parent))
+    write_pin(folder.name, reason="an episode of the first series", pinned_by="tests.legacy_goldens")
+    return folder
 
 
 def _sha(text: str) -> str:
@@ -148,6 +165,7 @@ def lint_extra(root: Path, mp: pytest.MonkeyPatch) -> dict:
     mp.setenv("EPISODES_DIR", str(ep.parent))
     mp.delenv("PROMPT_LINT_KIT_PATH", raising=False)
     (ep / "prompt_kit.json").write_text(json.dumps({"style": "synthetic", "lint": _series_kit()}))
+    pin(ep, mp)
     ref_edits = {}
     lock_metas = {"none": None, "host": {"duck": True}, "not_host": {"duck": False}, "count": {"count": 2},
                   "chars": {"characters": ["Duck"]}, "host_count0": {"duck": True, "count": 0}}
@@ -178,8 +196,8 @@ def lint_extra(root: Path, mp: pytest.MonkeyPatch) -> dict:
         d = root / "reports" / name / "ep93"
         d.mkdir(parents=True)
         (d / "prompt_kit.json").write_text(json.dumps(kit))
-        mp.setenv("EPISODES_DIR", str(d.parent))
-        reports[name] = lint_report("ep93", parse_shots(shots))
+        pin(d, mp)
+        reports[name] = lint_report("ep93", parse_shots(shots, _series()))
     return {"grid": _dedupe(grid), "ref_edits": ref_edits, "reports": reports}
 
 
@@ -253,7 +271,7 @@ def moderation_lint(root: Path, mp: pytest.MonkeyPatch) -> dict:
         for var, value in env.items():
             mp.setenv(var, value)
         try:
-            return ml.evaluate(**kw)
+            return ml.evaluate(**kw, profile=_series())
         except ml.ModerationLintError as e:
             return {"error": str(e), "record": getattr(e, "record", None)}
 
@@ -279,7 +297,7 @@ def moderation_lint(root: Path, mp: pytest.MonkeyPatch) -> dict:
                     model=model, tags=tags, refs=refs, live=True)
     mp.setenv("HFVG_PLAYBOOK_HARD_RULES", "duck_role, not_a_rule")
     try:
-        ml.hard_rules()
+        ml.hard_rules(_series())
         unknown = "accepted"
     except ml.ModerationLintError as e:
         unknown = str(e)
@@ -334,11 +352,11 @@ def shot_meta(root: Path, mp: pytest.MonkeyPatch) -> dict:
     from hfvg.edit_plan import edit_plan_from_spec
     from hfvg.shot_data import parse_shots
 
-    plans = parse_shots(json.loads(json.dumps(SHOTS_SPEC)))
+    plans = parse_shots(json.loads(json.dumps(SHOTS_SPEC)), _series())
     out = {sid: {"plan_keys": list(plan), "shot_meta": [[k, v] for k, v in plan["shot_meta"].items()],
                  "tags": plan["tags"], "params": [[k, v] for k, v in plan["params"].items()]}
            for sid, plan in plans.items()}
-    edit = edit_plan_from_spec(json.loads(json.dumps(EDIT_SPEC)))
+    edit = edit_plan_from_spec(json.loads(json.dumps(EDIT_SPEC)), _series())
     reuse = {sid: [[k, v] for k, v in r["shot_meta"].items()] for sid, r in edit["reuse"].items()}
     return {"plans": out, "edit_reuse_meta": reuse, "edit_plan": edit}
 
@@ -363,7 +381,7 @@ def episode_parser(root: Path, mp: pytest.MonkeyPatch) -> dict:
     out = {}
     for name, text in (("synthetic", BEATMAP), ("demo", (repo / "fixtures" / "demo" / "BEATMAP.md").read_text(
             encoding="utf-8"))):
-        shots = parse_beatmap_text(text)
+        shots = parse_beatmap_text(text, _series())
         out[name] = [{"shot": [[k, v] for k, v in s.items()], "prompt": build_prompt_from_shot(s),
                       "routing": get_model_routing(s)} for s in shots]
     out["prompt_only"] = [build_prompt_from_shot(s) for s in (
@@ -429,7 +447,9 @@ def headcount(root: Path, mp: pytest.MonkeyPatch) -> dict:
         legacy_row_answer,
     )
     from hfvg.qc.g2_headcount import headcount_row, reviewer_answer
-    from hfvg.qc.headcount import FakeCastCounter, check_headcount, shot_roster
+    from hfvg.qc.headcount import FakeCastCounter, check_headcount, register_flag_figures, shot_roster
+
+    flags = register_flag_figures(_series())
 
     def figures(roster) -> Any:
         if roster is None:
@@ -442,20 +462,21 @@ def headcount(root: Path, mp: pytest.MonkeyPatch) -> dict:
     clip.write_bytes(b"not a real video; the fake counters never read it")
     rosters, legacy, reviewer, counted, animals = {}, {}, {}, {}, {}
     for mname, meta in HC_METAS.items():
-        roster = shot_roster(meta)
+        roster = shot_roster(meta, flags)
         rosters[mname] = {"roster": figures(roster), "expected_cast": expected_cast(meta)}
         if roster is None:
             continue
         for rname, row in LEGACY_ROWS.items():
             legacy[f"{mname}/{rname}"] = legacy_row_answer(row, roster, meta)
-            reviewer[f"{mname}/{rname}"] = reviewer_answer(row, roster, meta)
+            reviewer[f"{mname}/{rname}"] = reviewer_answer(row, roster, meta, flags)
         for cname, counts in COUNTER_CASES.items():
-            counted[f"{mname}/{cname}"] = asyncio.run(check_headcount(FakeCastCounter(counts), still, meta))
+            counted[f"{mname}/{cname}"] = asyncio.run(
+                check_headcount(FakeCastCounter(counts), still, meta, flag_figures=flags))
         for lname, counts in LEGACY_COUNTS.items():
             for media in (still, clip):
                 counter = FakeAnimalCounter(counts, confidence=0.9)
                 animals[f"{mname}/{lname}/{media.suffix}/headcount"] = asyncio.run(
-                    check_headcount(counter, media, meta))
+                    check_headcount(counter, media, meta, flag_figures=flags))
                 animals[f"{mname}/{lname}/{media.suffix}/calls"] = counter.calls
                 counter = FakeAnimalCounter(counts, confidence=0.9)
                 animals[f"{mname}/{lname}/{media.suffix}/shot_animals"] = asyncio.run(
@@ -505,7 +526,8 @@ def sheet_prompts(root: Path, mp: pytest.MonkeyPatch) -> dict:
     (eps / "ep95plain" / "prompt_kit.json").write_text("{}")
     (eps / "ep95style").mkdir(parents=True)
     (eps / "ep95style" / "prompt_kit.json").write_text(json.dumps({"style": "flat pastel illustration, soft light."}))
-    mp.setenv("EPISODES_DIR", str(eps))
+    pin(eps / "ep95plain", mp)
+    pin(eps / "ep95style", mp)
 
     def jobs(character: dict, stage: str, episode: str, **kw) -> list:
         planned = plan_jobs(cast_store.get_character(character["character_id"]), 1, stage, episode_id=episode,
@@ -567,7 +589,7 @@ def _request(call, files: dict[str, Path], model: str = "gpt-4.1-mini") -> dict:
 def judge_prompts(root: Path, mp: pytest.MonkeyPatch) -> dict:
     from hfvg.qc import identity, still_review, vision_constraints, vision_counter
     from hfvg.compat.host_identity import DUCK_HOST_PROFILE, DuckIdentityGate
-    from hfvg.qc.headcount import shot_roster
+    from hfvg.qc.headcount import register_flag_figures, shot_roster
     from hfvg.qc.identity import (
         GENERIC_PROFILE,
         IdentityCriteria,
@@ -598,7 +620,7 @@ def judge_prompts(root: Path, mp: pytest.MonkeyPatch) -> dict:
         if mname == "count2_host":
             meta["props"] = [{"item": "lamp", "name": "Lamp", "clause": "Lamp: a brass lamp on the desk"}]
         service = RecordingService(count_answer)
-        roster = shot_roster(meta)
+        roster = shot_roster(meta, register_flag_figures(_series()))
         asyncio.run(vision_counter.VisionCastCounter(service).count_cast(
             still, {"shot_meta": meta, "roster": roster, "shot_id": "A01", "episode_id": None}))
         counter_requests[mname] = _request(service.calls[0], {"still": still})
