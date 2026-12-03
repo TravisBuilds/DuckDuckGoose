@@ -111,7 +111,7 @@ async def admin_api(monkeypatch, client):
 @pytest.mark.timeout(600)
 async def test_a_run_purged_after_its_final_cut_was_approved_and_delivered_reads_as_finished(
         dry_env, tmp_path, no_counter, monkeypatch):  # noqa: F811
-    """The live case ep98cle: its final cut was approved and delivered (_subs, _nosubs, _phone), Temporal
+    """A live case: an episode's final cut was approved and delivered (_subs, _nosubs, _phone), Temporal
     purged the run a day later, and the studio home card said "Not started" and its page "This video
     hasn't started yet". A real run to an approved final cut, saved through the snapshot saver's own
     code path; once the history is gone the API answers with the state the closed run reported."""
@@ -119,7 +119,7 @@ async def test_a_run_purged_after_its_final_cut_was_approved_and_delivered_reads
     from hfvg.spend_attribution import record_run_start
     from hfvg.studio_db import create_episode
 
-    ep, db = "ep98cle", os.environ["DATABASE_PATH"]
+    ep, db = "ep97fin", os.environ["DATABASE_PATH"]
     set_animal_counter(FakeAnimalCounter({"animal": 1}))
     write_audio(tmp_path, ep)
     h = Harness({})

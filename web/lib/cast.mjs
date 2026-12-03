@@ -386,7 +386,7 @@ export const REFERENCE_TEXT = {
       + 'outfit a character wears; an outfit linked to a character is worn only by them.',
     empty: 'No outfits yet.',
     add: 'Add an outfit',
-    namePlaceholder: 'Name, e.g. Winter coat',
+    namePlaceholder: 'Name, e.g. Rain jacket',
     describe: 'What it looks like: cut, fabric, colours, fastenings, accessories',
     photoHint: 'A clear photo of the whole outfit on a plain background works best.',
     sheet: 'Outfit sheet',

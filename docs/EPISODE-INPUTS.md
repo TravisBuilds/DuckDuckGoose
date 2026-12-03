@@ -38,9 +38,11 @@ An episode workflow requires several input files in `data/episodes/{episode_id}/
 - **Format:** JSON object with prompt guidance, style templates, and ref usage examples
 - **Validation:** Must be valid JSON
 - **Used by:** Shot generation for prompt formatting
-- **Prompt lint (`"lint"`):** an object holds the series' own lint rules; `"default"` or no `"lint"`
-  key selects the built-in default profile (draft-from-idea kits are written with `"lint": "default"`).
-  Any other value is refused. See docs/CONTENT-POLICY.md "Prompt Lint Rules".
+- **Prompt lint (`"lint"`):** `"default"` or no `"lint"` key: the default lint of the episode's
+  profile (draft-from-idea kits are written with `"lint": "default"`). An object holds a series' own
+  lint rules and needs a `show.json` (the rules go in its `lint`) or a pin to the legacy adapter
+  (docs/SHOW-PROFILE.md, Pins); without either it is refused before any spend. Any other value is
+  refused. See docs/CONTENT-POLICY.md "Prompt Lint Rules".
 
 ### 5. Reference Images (if using pre-existing refs)
 - **Purpose:** Character sheets, scene references, style guides
@@ -59,9 +61,9 @@ An episode workflow requires several input files in `data/episodes/{episode_id}/
   rules, the plate's scale reference, the gate policy file and the real-people stance
   (schema `hfvg.show/1`, docs/SHOW-PROFILE.md)
 - **Validation:** strict; every problem of the file is reported together. Optional: an episode
-  without one is read through the legacy adapter (its `prompt_kit.json` and `shots.json`, exactly
-  as before), or gets the neutral default profile when it has neither.
-  `HFVG_SHOW_PROFILE_PATH` names one profile for every episode without its own. A new show ships
+  without one gets the neutral default profile, whatever `prompt_kit.json` or `shots.json` it has,
+  unless it is pinned to the legacy adapter, which reads them exactly as before (docs/SHOW-PROFILE.md,
+  Pins). `HFVG_SHOW_PROFILE_PATH` names one profile for every episode without its own. A new show ships
   one, even a two-key file (`schema` and `name`): a show with no animals, or with no characters at
   all, needs no other data (docs/SHOW-PROFILE.md, "A show with no animals").
 - **Used by:** prompt lint, playbook, shot data, beatmap parsing, cast sheets, start plates, motion

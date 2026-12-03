@@ -9,11 +9,14 @@ profile; the engine reads them from here and holds no show's rules of its own.
 Resolution for an episode, first match wins (:func:`resolve_show_profile`):
 
 1. ``<EPISODES_DIR>/<episode>/show.json`` (source ``episode``);
-2. the file named by ``HFVG_SHOW_PROFILE_PATH`` (source ``env``);
-3. an episode with a ``prompt_kit.json`` or a ``shots.json`` (or the SHOTS_JSON_PATH /
-   PROMPT_LINT_KIT_PATH overrides): the legacy adapter (hfvg.compat.legacy_show), which reads them
-   exactly as the code did before profiles existed (source ``legacy-adapter``);
-4. the neutral default profile (:func:`neutral_profile`, source ``default``).
+2. ``<EPISODES_DIR>/<episode>/show_profile_pin.json`` naming the legacy adapter (hfvg.compat.legacy_show),
+   which reads the episode's ``prompt_kit.json`` and ``shots.json`` exactly as the code did before
+   profiles existed (source ``legacy-adapter``). Only a pin selects the adapter: an episode opts in
+   (:func:`write_pin`), or started a run before the neutral default and was pinned by
+   hfvg.migrations.migrate_show_profile_pins so it keeps the profile it started with;
+3. the file named by ``HFVG_SHOW_PROFILE_PATH`` (source ``env``);
+4. the neutral default profile (:func:`neutral_profile`, source ``default``), whatever other files
+   the episode has.
 
 Every value is validated strictly; all problems of a file are reported together
 (:class:`ShowProfileError`). Profiles are frozen; :func:`profile_digest` is the sha256 of their
@@ -34,7 +37,12 @@ from typing import Any
 SCHEMA = "hfvg.show/1"
 PROFILE_FILE = "show.json"
 PROFILE_PATH_ENV = "HFVG_SHOW_PROFILE_PATH"
-SOURCES = ("episode", "env", "legacy-adapter", "default")
+LEGACY_ADAPTER = "legacy-adapter"
+SOURCES = ("episode", "env", LEGACY_ADAPTER, "default")
+PIN_SCHEMA = "hfvg.show-pin/1"
+PIN_FILE = "show_profile_pin.json"
+PINNABLE = (LEGACY_ADAPTER,)
+PIN_TEXT_KEYS = ("reason", "pinned_at", "pinned_by")
 
 PRESET_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
@@ -1105,25 +1113,112 @@ def episode_profile_path(episode_id: str) -> Path:
 
 def resolve_show_profile(episode_id: str | None) -> ShowProfile:
     """The episode's show profile (module docstring for the order). Raises ShowProfileError for a
-    show.json (or HFVG_SHOW_PROFILE_PATH file) that does not validate: never a silent fallback."""
-    from hfvg.compat import legacy_show
+    show.json, pin or HFVG_SHOW_PROFILE_PATH file that does not validate: never a silent fallback."""
     from hfvg.paths import episode_dir
 
     folder = episode_dir(episode_id) if episode_id else None
     if folder is not None and (folder / PROFILE_FILE).is_file():
         return load_show_profile(folder / PROFILE_FILE, "episode")
+    if folder is not None and read_pin(folder) is not None:
+        from hfvg.compat import legacy_show
+        return legacy_show.adapter_profile(folder)
     env_path = os.getenv(PROFILE_PATH_ENV, "").strip()
     if env_path:
         return load_show_profile(env_path, "env")
-    if legacy_show.has_legacy_inputs(folder):
-        return legacy_show.adapter_profile(folder)
     return neutral_profile()
 
 
+# ------------------------------------------------------------------------------------------ pins
+
+
+def read_pin(folder: Path) -> dict[str, str] | None:
+    """The episode folder's pin (``show_profile_pin.json``), or None. Raises ShowProfileError for a
+    pin that does not validate."""
+    path = folder / PIN_FILE
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise ShowProfileError([f"cannot read the pin ({e})"], str(path)) from e
+    if not isinstance(data, dict):
+        raise ShowProfileError(["a pin is a JSON object"], str(path))
+    problems = []
+    if data.get("schema", PIN_SCHEMA) != PIN_SCHEMA:
+        problems.append(f"schema must be {PIN_SCHEMA!r}")
+    if data.get("profile") not in PINNABLE:
+        problems.append(f"profile must be one of {list(PINNABLE)}, got {data.get('profile')!r}")
+    problems += [f"{key} must be a string" for key in PIN_TEXT_KEYS if not isinstance(data.get(key, ""), str)]
+    unknown = sorted(set(data) - {"schema", "profile", *PIN_TEXT_KEYS})
+    if unknown:
+        problems.append(f"unknown keys {unknown}")
+    if problems:
+        raise ShowProfileError(problems, str(path))
+    return {k: data[k] for k in ("profile", *PIN_TEXT_KEYS) if k in data}
+
+
+def episode_pin(episode_id: str) -> dict[str, str] | None:
+    """The episode's pin (:func:`read_pin`), or None."""
+    from hfvg.paths import episode_dir
+    return read_pin(episode_dir(episode_id))
+
+
+def write_pin(episode_id: str, *, reason: str, pinned_by: str, profile: str = LEGACY_ADAPTER) -> dict[str, str]:
+    """Pin the episode to ``profile`` (the legacy adapter): an explicit opt-in kept in the episode's
+    folder. Replaces an earlier pin; refused for an episode with its own show.json, which wins."""
+    from datetime import datetime, timezone
+
+    from hfvg.paths import episode_dir
+
+    folder = episode_dir(episode_id)
+    if profile not in PINNABLE:
+        raise ShowProfileError([f"profile must be one of {list(PINNABLE)}, got {profile!r}"], str(folder / PIN_FILE))
+    if not reason.strip():
+        raise ShowProfileError(["a pin needs a reason"], str(folder / PIN_FILE))
+    if not folder.is_dir():
+        raise ShowProfileError([f"no episode folder {folder}"], str(folder / PIN_FILE))
+    if (folder / PROFILE_FILE).is_file():
+        raise ShowProfileError([f"the episode has its own {PROFILE_FILE}, which is read before any pin"],
+                               str(folder / PIN_FILE))
+    pin = {"schema": PIN_SCHEMA, "profile": profile, "reason": reason.strip(), "pinned_by": pinned_by,
+           "pinned_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    tmp = folder / f".{PIN_FILE}.tmp"
+    tmp.write_text(json.dumps(pin, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(folder / PIN_FILE)
+    return read_pin(folder)
+
+
+def remove_pin(episode_id: str) -> bool:
+    """Drop the episode's pin (it then resolves as any episode without one); True when there was one."""
+    from hfvg.paths import episode_dir
+    path = episode_dir(episode_id) / PIN_FILE
+    if not path.is_file():
+        return False
+    path.unlink()
+    return True
+
+
+def started_before_neutral_default(episode_id: str) -> bool:
+    """The episode resolved to the legacy adapter before only a pin selected it: no show.json, no pin,
+    no HFVG_SHOW_PROFILE_PATH, and a prompt_kit.json or a shots.json (or the SHOTS_JSON_PATH /
+    PROMPT_LINT_KIT_PATH overrides). hfvg.migrations.migrate_show_profile_pins pins the episodes of
+    that kind that had started a run."""
+    from hfvg.compat import legacy_show
+    from hfvg.paths import episode_dir
+
+    folder = episode_dir(episode_id)
+    if not folder.is_dir() or (folder / PROFILE_FILE).is_file() or (folder / PIN_FILE).is_file():
+        return False
+    return not os.getenv(PROFILE_PATH_ENV, "").strip() and legacy_show.has_legacy_inputs(folder)
+
+
 def declared_source(episode_id: str | None) -> str | None:
-    """"episode" or "env" when the episode's profile is a show.json someone wrote, else None."""
+    """"episode" or "env" when the episode's profile is a show.json someone wrote, else None (a pin
+    is :func:`episode_pin`)."""
     if episode_id and episode_profile_path(episode_id).is_file():
         return "episode"
+    if episode_id and (episode_profile_path(episode_id).parent / PIN_FILE).is_file():
+        return None
     return "env" if os.getenv(PROFILE_PATH_ENV, "").strip() else None
 
 
@@ -1161,9 +1256,10 @@ def gate_policy_problems(profile: ShowProfile) -> list[str]:
 
 
 def load_gate_policy(profile: ShowProfile):
-    """The show's gate policy: the file its show.json names; for an episode read through the legacy
+    """The show's gate policy: the file its show.json names; for an episode pinned to the legacy
     adapter the deployment's lookup (hfvg.gates.load_policy, unchanged); otherwise the neutral policy
-    (examples/neutral, or what HFVG_GATE_POLICY / HFVG_RUN_DIR name when HFVG_PROJECT is neutral)."""
+    (examples/neutral, or what HFVG_GATE_POLICY / HFVG_RUN_DIR name when the neutral project is the
+    active one, as it is with HFVG_PROJECT unset)."""
     from hfvg.gates import NEUTRAL_PROJECT, GatePolicy, load_policy
     path = gate_policy_path(profile)
     if path is not None:
@@ -1174,13 +1270,17 @@ def load_gate_policy(profile: ShowProfile):
 def gate_policy_summary(profile: ShowProfile) -> dict[str, Any]:
     """Which gate policy the show gets (``from``: show | deployment | neutral), its series name, and
     why it does not load ([] when it does): reported by the show-profile API."""
+    from hfvg.gates import NEUTRAL_PROJECT, policy_search_paths
     origin = ("show" if gate_policy_path(profile) is not None
               else "deployment" if profile.source == "legacy-adapter" else "neutral")
     try:
-        series = load_gate_policy(profile).series
+        policy = load_gate_policy(profile)
     except (OSError, ValueError, AssertionError, KeyError, TypeError) as e:
         return {"from": origin, "series": None, "errors": gate_policy_problems(profile) or [str(e)]}
-    return {"from": origin, "series": series, "errors": []}
+    if origin == "neutral" and any(source in ("HFVG_GATE_POLICY", "HFVG_RUN_DIR") and path == policy.policy_path
+                                   for source, path in policy_search_paths(NEUTRAL_PROJECT)):
+        origin = "deployment"  # the deployment names the policy of the neutral project, the active one
+    return {"from": origin, "series": policy.series, "errors": []}
 
 
 def with_source(profile: ShowProfile, source: str, path: str | None = None) -> ShowProfile:

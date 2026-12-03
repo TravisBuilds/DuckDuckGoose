@@ -72,11 +72,13 @@ def take_usd_micros(shot: ShotJudging, model: str | None = None) -> int:
     return sum(call_estimate_usd_micros(images, CALL_TEXT_CHARS, out, model) for _what, images in take_calls(shot))
 
 
-def line_cap_usd_micros(shots: list[ShotJudging], model: str | None = None) -> int:
+def line_cap_usd_micros(shots: list[ShotJudging], model: str | None = None,
+                        stop_percent: int | None = None) -> int:
     """The cap of a line whose stop holds TAKES_PER_SHOT takes of every shot (at least the default
-    cap). Raises ValueError when the prices or the stop percent are invalid."""
+    cap). ``stop_percent``: the episode's (default EPISODE_STOP_PERCENT). Raises ValueError when the
+    prices or the stop percent are invalid."""
     need = TAKES_PER_SHOT * sum(take_usd_micros(s, model) for s in shots)
-    percent = get_budget_settings().stop_percent
+    percent = get_budget_settings().stop_percent if stop_percent is None else stop_percent
     if not 0 < percent <= 100:
         raise ValueError(f"EPISODE_STOP_PERCENT must be 1-100, got {percent}")
     return max(-(-need * 100 // percent), usd_to_micros(DEFAULT_LINE_CAP_USD))
@@ -98,5 +100,6 @@ def episode_shots(episode_id: str) -> list[ShotJudging]:
     return [shot_judging(p) for p in plans.values()]
 
 
-def episode_line_cap_usd_micros(episode_id: str, model: str | None = None) -> int:
-    return line_cap_usd_micros(episode_shots(episode_id), model)
+def episode_line_cap_usd_micros(episode_id: str, model: str | None = None,
+                                stop_percent: int | None = None) -> int:
+    return line_cap_usd_micros(episode_shots(episode_id), model, stop_percent)

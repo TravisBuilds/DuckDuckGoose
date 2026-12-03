@@ -284,9 +284,9 @@ test('no run state at all, but delivered files: the files, never "hasn\'t starte
 });
 
 // GET /api/episodes/{id} for a delivered run whose final cut was approved a day before Temporal purged
-// it (the ep98cle case): the state the closed run reported, from its saved snapshot, run archived.
+// it (a live case): the state the closed run reported, from its saved snapshot, run archived.
 const PURGED_DELIVERED = {
-  episode_id: 'ep98cle', stage: 'picture_lock', current_gate: 'G_FINAL_CUT',
+  episode_id: 'ep97fin', stage: 'picture_lock', current_gate: 'G_FINAL_CUT',
   passed_gates: ['G1_SHOT_PLAN', 'G2_SCENE_STILLS', 'G_FINAL_CUT'],
   approvals: { story_shape: true, g1_shot_plan: true, g2_scene_stills: true, g_final_cut: true },
   shots_count: 1, shot_decisions: {}, pending_retries: [], pending_clip_retries: [], failed_shots: [],

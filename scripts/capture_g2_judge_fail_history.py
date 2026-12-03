@@ -9,7 +9,7 @@ Real local Temporal dev server, the dry-run harness of the gate tests (tests.tes
 two shots, the production activity list, the real studio DB), with review_still answering a judge's
 FAIL (escalate False) for A01's first still and PASS for every other:
   1. the episode passes G1; A01's still fails the judge and its shot ends failed (what a judge FAIL
-     did before); A02's still passes, is rejected at G2 and then approved (a run like ep61opr at G2
+     did before); A02's still passes, is rejected at G2 and then approved (a run parked at G2
      when this deploys: the first ``parked_events`` events of the episode);
   2. A01 is retried: the new still passes; G2 is approved, both clips are made, the final cut is
      approved and the run completes.

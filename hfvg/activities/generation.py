@@ -142,7 +142,7 @@ async def submit_clip_job(episode_id: str, req: GenerationRequest) -> str:
         provider = HiggsfieldProvider(dry_run=False)
         
         # Model routing: respect BEATMAP model column (K/S), then infer from tags
-        # Default to Kling if no explicit routing (Ep04 all-Kling)
+        # Default to Kling if no explicit routing
         model_hint = req.params.get("model")  # From BEATMAP K/S column
         tags = req.params.get("tags", [])
         

@@ -3,6 +3,7 @@
 import { use, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type FormEvent, type RefObject } from 'react';
 import Link from 'next/link';
 import { DEFAULT_EPISODE_CAP_USD_MICROS, formatUsd } from '@/lib/money';
+import { episodeLimitsDisplay, stopPercent, type EpisodeLimits } from '@/lib/episode-limits.mjs';
 import { formatLimits, summarizePreflight } from '@/lib/model-limits.mjs';
 import type { ModelView } from '@/lib/model-limits.mjs';
 import { referencesOf, type CastView } from '@/lib/cast.mjs';
@@ -75,6 +76,8 @@ interface BudgetStatus {
     set_at: string | null;
     balance_remaining_usd_micros: number | null;
   };
+  stop_percent?: number;
+  limits?: EpisodeLimits;
 }
 
 interface Gates {
@@ -256,8 +259,9 @@ function CanaryCard({ episodeId, gates, budget, busy, act, onFinished }: {
 }
 
 function BudgetCard({ budget }: { budget: BudgetStatus | null }) {
-  // Episode cap in usd_micros: from the API (hfvg/budget.py settings, default $60.00)
+  // Episode cap in usd_micros: from the API (the episode's own limit, else the server default $60.00)
   const episodeCapMicros = budget?.episode_cap ?? DEFAULT_EPISODE_CAP_USD_MICROS;
+  const limits = episodeLimitsDisplay(budget?.limits);
   return (
     <div className={sub} data-testid="budget-card">
       <h3 className="mb-2 font-semibold">Budget</h3>
@@ -270,8 +274,10 @@ function BudgetCard({ budget }: { budget: BudgetStatus | null }) {
           </p>
           <p className="mt-1 text-xs text-gray-700">
             Line caps total: {formatUsd(budget?.lines.reduce((sum, l) => l.provider === 'higgsfield' && !l.revision_reserve ? sum + l.cap : sum, 0) ?? 0)}
-            {budget?.episode_stop !== undefined && <> • Episode stop (80%): {formatUsd(budget.episode_stop)}</>}
+            {budget?.episode_stop !== undefined && <>{` • Episode stop (${stopPercent(budget)}%): ${formatUsd(budget.episode_stop)}`}</>}
           </p>
+          {limits.summary && <p className="mt-1 text-xs text-gray-700" data-testid="episode-limits">{limits.summary}</p>}
+          {limits.own && <p className="mt-1 text-xs font-medium text-gray-900" data-testid="episode-own-limits">{limits.own}</p>}
           <p className="mt-1 text-xs text-gray-700">
             {budget?.balance?.manual_balance_usd_micros != null
               ? <>Manual balance: {formatUsd(budget.balance.manual_balance_usd_micros)} (left above holds: {formatUsd(budget.balance.balance_remaining_usd_micros ?? 0)}; GC.01 headroom {formatUsd(budget.gc01_headroom ?? 0)})</>

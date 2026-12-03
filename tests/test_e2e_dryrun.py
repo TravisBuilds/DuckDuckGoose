@@ -23,9 +23,12 @@ from hfvg.compat.host_identity import create_gate
 
 
 @pytest.mark.asyncio
-async def test_e2e_gates_and_budget():
+async def test_e2e_gates_and_budget(monkeypatch):
     """E2E: Gate policy loads and budget system works."""
-    # 1. Load HARNESS-GATES.json
+    # 1. Load HARNESS-GATES.json (the demo project's, which the ledger below reads too)
+    for name in ("HFVG_GATE_POLICY", "HFVG_RUN_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HFVG_PROJECT", "demo")
     policy = load_policy("demo")
     
     assert len(policy.gates) == 71

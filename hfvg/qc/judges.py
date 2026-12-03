@@ -544,7 +544,8 @@ async def _new_line_cap(ledger: Any, episode_id: str, setting: int | str, model:
     from hfvg.qc.judge_budget import TAKES_PER_SHOT, episode_line_cap_usd_micros
 
     try:
-        sized = await asyncio.to_thread(episode_line_cap_usd_micros, episode_id, model)
+        percent = (await ledger.episode_settings(episode_id)).stop_percent
+        sized = await asyncio.to_thread(episode_line_cap_usd_micros, episode_id, model, percent)
     except Exception as e:  # noqa: BLE001 - an unsized line gets the default cap, never none
         if fixed is None:
             logger.warning(f"QC judge line of {episode_id} not sized from its shot plan ({str(e)[:200]}): "

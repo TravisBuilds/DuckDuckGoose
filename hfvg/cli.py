@@ -450,11 +450,14 @@ def smoke_test(episode_id: str, live: bool):
 @click.argument("episode_id")
 @click.argument("shot_id")
 def retry_shot(episode_id: str, shot_id: str):
-    """Retry a failed shot (only valid while parked at G1/G2)."""
+    """Retry a failed shot (only valid while parked at G1/G2), within the episode's max shot
+    retries (its own setting, else MAX_SHOT_RETRIES)."""
     
     async def _retry():
         from temporalio.client import WorkflowUpdateFailedError
         from temporalio.exceptions import ApplicationError
+
+        from hfvg.budget import BudgetLedger
         
         client = await Client.connect(
             config.TEMPORAL_HOST,
@@ -462,9 +465,14 @@ def retry_shot(episode_id: str, shot_id: str):
         )
         
         handle = client.get_workflow_handle(episode_id)
+        limits = await BudgetLedger(os.getenv("DATABASE_PATH", "./data/studio.db")).episode_limits(episode_id)
+        own_limit = limits.max_shot_retries if limits else None
         
         try:
-            result = await handle.execute_update("retry_shot", shot_id)
+            if own_limit is not None:
+                result = await handle.execute_update("retry_shot", args=[shot_id, None, own_limit])
+            else:
+                result = await handle.execute_update("retry_shot", shot_id)
             click.echo(f"✓ Retry queued for shot {shot_id}: {result}")
         except WorkflowUpdateFailedError as e:
             if e.cause and isinstance(e.cause, ApplicationError):
@@ -961,7 +969,8 @@ cli.add_command(mix, name="deliver")
 
 @cli.group()
 def budget():
-    """Dollar budget ledger: the manually recorded Higgsfield balance (GC.01)."""
+    """Dollar budget ledger: the manually recorded Higgsfield balance (GC.01) and each episode's
+    own limits."""
 
 
 def _balance_report(status: dict) -> dict:
@@ -1014,6 +1023,165 @@ def show_balance():
     click.echo(json.dumps(report, indent=2))
     if not report["fresh"]:
         raise SystemExit(1)
+
+
+def _pairs(values: tuple[str, ...], option: str) -> list[tuple[str, str]]:
+    out = []
+    for value in values:
+        name, sep, setting = value.partition("=")
+        if not sep or not name.strip():
+            raise click.BadParameter(f"expected NAME=VALUE, got {value!r}", param_hint=option)
+        out.append((name.strip(), setting.strip()))
+    return out
+
+
+@budget.command("limits")
+@click.argument("episode_id")
+@click.option("--set", "set_pairs", multiple=True, metavar="NAME=VALUE",
+              help="Give the episode its own limit: episode_cap_usd, round_cap_usd (USD), stop_percent "
+                   "(1-100), max_shot_retries, max_paid_retries_per_shot_per_round (0-20). Repeatable.")
+@click.option("--line-cap", "line_caps", multiple=True, metavar="LINE=USD",
+              help="The episode's own cap for one Higgsfield line (LINE=none drops it). Repeatable.")
+@click.option("--clear", "clear", multiple=True, metavar="NAME",
+              help="Put a limit back on the server default (line_caps_usd: every own line cap). Repeatable.")
+@click.option("--reason", default=None, help="Who approved the limits and why (required to change them)")
+@click.option("--dry-run", is_flag=True, help="Show the result without writing it")
+@click.option("--history", is_flag=True, help="Also list the changes to the episode's setting")
+def episode_limits(episode_id: str, set_pairs: tuple[str, ...], line_caps: tuple[str, ...],
+                   clear: tuple[str, ...], reason: str | None, dry_run: bool, history: bool):
+    """Show the limits EPISODE_ID runs under, or give it its own.
+
+    Without --set / --line-cap / --clear: every limit with its source (the episode's own setting
+    or the server default; line caps: episode, gate policy or default). With them: changes the
+    episode's own setting, same rules as POST /api/budget/<episode_id>/limits (its existing lines
+    move to the new caps; refused, with nothing written, when a line holds more or the line caps
+    pass the episode stop). Every other episode keeps the env defaults. Uses DATABASE_PATH
+    (default ./data/studio.db)."""
+    from hfvg.budget import BudgetLedger, EpisodeLimitsError
+    ledger = BudgetLedger(os.getenv("DATABASE_PATH", "./data/studio.db"))
+    if not (set_pairs or line_caps or clear):
+        click.echo(json.dumps(asyncio.run(ledger.get_episode_limits(episode_id, history=history)), indent=2))
+        return
+    if not reason:
+        raise click.UsageError("--reason is required to change an episode's limits")
+    limits: dict = dict(_pairs(set_pairs, "--set"))
+    if line_caps:
+        limits["line_caps_usd"] = {line: None if usd.lower() in ("none", "null", "") else usd
+                                   for line, usd in _pairs(line_caps, "--line-cap")}
+    try:
+        result = asyncio.run(ledger.set_episode_limits(
+            episode_id, set_limits=limits, clear=list(clear), reason=reason, set_by="cli", dry_run=dry_run))
+    except EpisodeLimitsError as e:
+        raise click.UsageError(str(e))
+    except ValueError as e:
+        click.echo(f"Refused: {e}", err=True)
+        raise SystemExit(1)
+    click.echo(json.dumps(result, indent=2))
+
+
+@cli.group("show-profile")
+def show_profile_group():
+    """The show profile an episode's runs read (docs/SHOW-PROFILE.md): its show.json, a pin to the
+    legacy adapter, HFVG_SHOW_PROFILE_PATH, else the neutral default profile."""
+
+
+def _show_profile_report(episode_id: str) -> dict:
+    from hfvg.show_profile import (
+        ShowProfileError,
+        episode_pin,
+        gate_policy_summary,
+        resolve_show_profile,
+    )
+    try:
+        pin = episode_pin(episode_id)
+        profile = resolve_show_profile(episode_id)
+    except ShowProfileError as e:
+        return {"episode_id": episode_id, "ok": False, "where": e.where, "errors": e.problems}
+    return {"episode_id": episode_id, "ok": True, "source": profile.source, "name": profile.name,
+            "digest": profile.digest, "pin": pin, "gate_policy": gate_policy_summary(profile)}
+
+
+def _audit(episode_id: str, action: str, details: str) -> None:
+    import sqlite3
+    try:
+        with sqlite3.connect(os.getenv("DATABASE_PATH", "./data/studio.db")) as db:
+            db.execute("INSERT INTO audit_log (episode_id, action, details, user) VALUES (?, ?, ?, ?)",
+                       (episode_id, action, details, "cli"))
+    except sqlite3.Error as e:  # the audit trail never blocks the change
+        click.echo(f"(audit log write failed: {e})", err=True)
+
+
+@show_profile_group.command("show")
+@click.argument("episode_id")
+def show_profile_show(episode_id: str):
+    """Where EPISODE_ID's profile comes from, its name and digest, its pin and its gate policy."""
+    report = _show_profile_report(episode_id)
+    click.echo(json.dumps(report, indent=2))
+    if not report["ok"]:
+        raise SystemExit(1)
+
+
+@show_profile_group.command("pin")
+@click.argument("episode_id")
+@click.option("--reason", required=True, help="Why the episode keeps the legacy adapter (audited)")
+def show_profile_pin(episode_id: str, reason: str):
+    """Pin EPISODE_ID to the legacy adapter: its prompt_kit.json and shots.json are read as before
+    show profiles existed. An explicit opt-in kept in the episode's folder; a show.json wins over it."""
+    from hfvg.show_profile import ShowProfileError, write_pin
+    try:
+        pin = write_pin(episode_id, reason=reason, pinned_by="cli")
+    except ShowProfileError as e:
+        raise click.UsageError(str(e))
+    _audit(episode_id, "show_profile_pin", f"Pinned to the {pin['profile']} profile: {pin['reason']}")
+    click.echo(json.dumps(_show_profile_report(episode_id), indent=2))
+
+
+@show_profile_group.command("unpin")
+@click.argument("episode_id")
+@click.option("--reason", required=True, help="Why the pin is dropped (audited)")
+def show_profile_unpin(episode_id: str, reason: str):
+    """Drop EPISODE_ID's pin: it then gets its show.json, HFVG_SHOW_PROFILE_PATH or the neutral default."""
+    from hfvg.show_profile import remove_pin
+    if not remove_pin(episode_id):
+        raise click.UsageError(f"{episode_id} has no pin")
+    _audit(episode_id, "show_profile_unpin", f"Pin dropped: {reason.strip()}")
+    click.echo(json.dumps(_show_profile_report(episode_id), indent=2))
+
+
+@show_profile_group.command("pin-started")
+@click.option("--apply", "apply_now", is_flag=True,
+              help="Write the pins and record the migration (the API and the worker do this when they start)")
+def show_profile_pin_started(apply_now: bool):
+    """The episodes the show profile pins migration pins: those that started a run (they have budget
+    lines) while an episode without a show.json got the legacy adapter. Lists them; --apply pins them
+    (once). Uses DATABASE_PATH (default ./data/studio.db) and EPISODES_DIR."""
+    import sqlite3
+    from contextlib import closing
+
+    from hfvg.migrations import (
+        SHOW_PROFILE_PINS_MIGRATION,
+        apply_show_profile_pins_sync,
+        started_legacy_episodes,
+    )
+    db_path = os.getenv("DATABASE_PATH", "./data/studio.db")
+    out: dict = {"migration": SHOW_PROFILE_PINS_MIGRATION}
+    if apply_now:
+        with closing(sqlite3.connect(db_path)) as conn:
+            pinned = apply_show_profile_pins_sync(conn)
+        out.update(applied_before=pinned is None, pinned=pinned or [])
+        click.echo(json.dumps(out, indent=2))
+        return
+    try:
+        with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:  # the preview writes nothing
+            has_table = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'").fetchone()
+            applied = has_table and conn.execute("SELECT applied_at FROM schema_migrations WHERE version = ?",
+                                                 (SHOW_PROFILE_PINS_MIGRATION,)).fetchone()
+            out.update(applied_at=applied[0] if applied else None,
+                       would_pin=[] if applied else started_legacy_episodes(conn))
+    except sqlite3.Error as e:
+        raise click.ClickException(f"Cannot read {db_path}: {e}")
+    click.echo(json.dumps(out, indent=2))
 
 
 @cli.command("select-still")

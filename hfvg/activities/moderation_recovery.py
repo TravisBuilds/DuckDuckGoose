@@ -39,7 +39,7 @@ from typing import Any
 import aiosqlite
 from temporalio import activity
 
-from hfvg.budget import BudgetLedger, RoundBudgetError, get_budget_settings
+from hfvg.budget import BudgetLedger, RoundBudgetError
 from hfvg.content_policy import HARD_STOP, WORD_RE, hard_stop_terms  # noqa: F401  (HARD_STOP re-exported)
 from hfvg.pricing import clip_estimate_usd_micros
 
@@ -179,7 +179,7 @@ async def _flag_needs_review(db_path: str, episode_id: str, shot_id: str, info: 
 
 async def _budget_check(request: dict[str, Any], n: int, amount: int) -> str | None:
     """Dry round-ledger check for paid moderation retry m{n}. Returns a refusal reason or None."""
-    settings = get_budget_settings()
+    settings = await BudgetLedger(request["db_path"]).episode_settings(request["episode_id"])
     used = int(request.get("paid_retries_used") or 0)
     if used >= settings.max_paid_retries_per_shot_per_round:
         return (f"shot {request['shot_id']} already used {used} paid moderation retr"

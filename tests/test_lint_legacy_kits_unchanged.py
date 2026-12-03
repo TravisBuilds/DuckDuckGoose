@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from hfvg.compat import legacy_show
 from hfvg.prompt_lint import (
     LintKit,
     PromptLintError,
@@ -23,6 +24,7 @@ from hfvg.prompt_lint import (
     lint_violations,
 )
 from hfvg.shot_data import parse_shots
+from hfvg.show_profile import write_pin
 from tests.lint_helpers import SYNTHETIC_LINT_KIT
 
 GOLDEN = Path(__file__).parent / "fixtures" / "lint_legacy_golden.json"
@@ -166,6 +168,11 @@ def _bad_sections() -> dict:
     return out
 
 
+def _pin(episode_id: str) -> None:
+    """A legacy kit's own "lint" runs for an episode of the first series: one pinned to the adapter."""
+    write_pin(episode_id, reason="an episode of the first series", pinned_by="tests")
+
+
 def _use_layout(root: Path, layout: str, monkeypatch) -> None:
     ep = root / "eps" / "ep90"
     ep.mkdir(parents=True, exist_ok=True)
@@ -174,6 +181,7 @@ def _use_layout(root: Path, layout: str, monkeypatch) -> None:
     full = {"style": "synthetic", "characters": {}, "lint": dict(SYNTHETIC_LINT_KIT), "continuity_locks": LOCKS}
     if layout == "episode_full":
         (ep / "prompt_kit.json").write_text(json.dumps(full))
+        _pin("ep90")
         return
     path = root / f"{layout}.json"
     path.write_text(json.dumps(dict(SYNTHETIC_LINT_KIT, continuity_locks=LOCKS) if layout == "override_bare"
@@ -202,7 +210,7 @@ def _gates(root: Path, monkeypatch) -> dict:
 
 
 def _reports(root: Path, monkeypatch) -> dict:
-    plans = parse_shots(SHOTS)
+    plans = parse_shots(SHOTS, legacy_show.series_profile())
     out = {}
     for kname in ("synthetic", "custom", "minimal"):
         ep = root / "reports" / kname / "ep91"
@@ -210,6 +218,7 @@ def _reports(root: Path, monkeypatch) -> dict:
         (ep / "prompt_kit.json").write_text(json.dumps({"style": "synthetic", "lint": KITS[kname]}))
         monkeypatch.setenv("EPISODES_DIR", str(ep.parent))
         monkeypatch.delenv("PROMPT_LINT_KIT_PATH", raising=False)
+        _pin("ep91")
         out[kname] = lint_report("ep91", plans)
     return out
 

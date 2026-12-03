@@ -179,7 +179,7 @@ export function historyText(entry) {
 
 /**
  * A history value in words: the prompt itself, or the picked names ("Harbour cabin, Red umbrella"); a
- * character who wears an outfit in the shot with it ("Mara in Winter coat").
+ * character who wears an outfit in the shot with it ("Mara in Rain jacket").
  */
 export function historyValue(field, value, names = {}) {
   if (isEmpty(value)) return 'nothing';

@@ -297,13 +297,16 @@ git secrets --scan
 
 ### Demo content in this repo
 
-`examples/demo/HARNESS-GATES.json` (the gate policy loaded by `load_policy("demo")`, the default
-`HFVG_PROJECT`) and `fixtures/demo/` (`BEATMAP.md`, `CONTINUITY.md`, `VO-AUDIO.md`, parsed by
-`tests/test_episode_parser.py` and `tests/test_preflight_demo_fixtures.py`) are neutral synthetic
-content that keeps the structure the code and tests rely on (gate counts, approval points, shot
-table columns, tags). Real projects live outside this repo; point the harness at one with
-`HFVG_PROJECT` (the policy is read from `examples/<HFVG_PROJECT>/HARNESS-GATES.json`). `tests/test_no_brand_content.py` fails if a denylisted
-private name or path shows up in any tracked file or file name.
+`examples/neutral/HARNESS-GATES.json` is the gate policy of the default `HFVG_PROJECT` (`neutral`):
+general words, no show's names, episodes or budgets. `examples/demo/HARNESS-GATES.json` (loaded by
+`load_policy("demo")`, or with `HFVG_PROJECT=demo`) and `examples/first-series/` are the first
+series kept as example data, never a default. `fixtures/demo/` (`BEATMAP.md`, `CONTINUITY.md`,
+`VO-AUDIO.md`, parsed by `tests/test_episode_parser.py` and `tests/test_preflight_demo_fixtures.py`)
+is neutral synthetic content that keeps the structure the code and tests rely on (gate counts,
+approval points, shot table columns, tags). Real projects live outside this repo; point the harness
+at one with `HFVG_PROJECT` (the policy is read from `examples/<HFVG_PROJECT>/HARNESS-GATES.json`).
+`tests/test_no_brand_content.py` fails if a denylisted private name or path shows up in any tracked
+file or file name.
 
 ### If You Need Examples:
 

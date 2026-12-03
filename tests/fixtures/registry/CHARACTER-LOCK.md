@@ -1,20 +1,20 @@
-# Demo Duck Peak Glow Up
+# Sample Series
 
-**Locked 2026-09-20 (v3 short-bill remake)**
+**Locked 2026-09-20 (v3 narrower-brim remake)**
 
-## Character: duck
-- Name: Demo Duck (Mallard)
-- Locked: 2026-09-20 (v3 short-bill remake)
+## Character: lead
+- Name: Sample Lead (Painter)
+- Locked: 2026-09-20 (v3 narrower-brim remake)
 - Ref apparel: `refs/apparel/host-hat-v3/`
-- Ref anatomy: `refs/ember-duck-ref/`
-- Notes: Short broad bill, pear-shaped body, nub wings
-- Rejected: v1-body-too-long, v2-bill-too-long
+- Ref anatomy: `refs/sample-lead-ref/`
+- Notes: Tall, round wire glasses, paint-stained apron
+- Rejected: v1-coat-too-long, v2-brim-too-wide
 
 ## Identity
-- Compact pear-shaped body
-- SHORT broad classic orange duck bill
-- Iridescent bottle-green mallard head
+- Tall, slim build
+- Round wire glasses
+- Paint-stained canvas apron
 
 ## Canonical refs
 - Apparel ABs: `refs/apparel/host-hat-v3/AB02.png`
-- Anatomy source: Ember Ep2
+- Anatomy source: Sample Ep2

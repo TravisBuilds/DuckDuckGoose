@@ -540,10 +540,10 @@ function NewOutfit({ apiBase, character, version, busy, act, onCreated, note }: 
       </p>
       <div className="grid sm:grid-cols-2 gap-2">
         <input value={label} onChange={(e) => setLabel(e.target.value)} maxLength={60}
-          placeholder={text ? 'Name, e.g. At night' : 'Name, e.g. Winter coat'} aria-label={text ? 'Version name' : 'Outfit name'}
+          placeholder={text ? 'Name, e.g. At night' : 'Name, e.g. Rain jacket'} aria-label={text ? 'Version name' : 'Outfit name'}
           className={field} />
         <input value={outfit} onChange={(e) => setOutfit(e.target.value)} maxLength={600}
-          placeholder={text ? text.versionPlaceholder : 'The outfit, e.g. a long green wool coat and red boots'}
+          placeholder={text ? text.versionPlaceholder : 'The outfit, e.g. a yellow rain jacket and rubber boots'}
           aria-label={text ? 'What changes in this version' : 'The outfit'} className={field} />
       </div>
       <button type="button" onClick={create} disabled={busy || !outfit.trim()} className={`${plainBtn} mt-2`}

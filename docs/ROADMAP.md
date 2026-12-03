@@ -225,8 +225,9 @@ of a show's rules: lint clauses, playbook rules, shot flags and the figures they
 identity profiles, body presets, the sheet lead, the plate's scale reference, motion suggestions,
 the judges' style note and the gate policy file are the episode's show profile
 ([SHOW-PROFILE.md](SHOW-PROFILE.md)). A show with no animals, or no characters, needs its own
-`show.json` and nothing else (`tests/fixtures/shows/human_satire/`). The first series reads through
-the legacy adapter (`examples/first-series/show.json`) and keeps its lint and playbook messages,
+`show.json` and nothing else (`tests/fixtures/shows/human_satire/`); an episode without one gets the
+neutral default. The first series' episodes are pinned to the legacy adapter
+(`examples/first-series/show.json`) and keep their lint and playbook messages,
 headcount rosters, sheet prompts, judge prompts and cache keys byte for byte (goldens in
 `tests/fixtures/legacy_golden/`). `tests/test_core_has_no_show_vocabulary.py` keeps species and
 show words out of the engine, with a dated allowlist. Real people stay refused: `policy.real_people`

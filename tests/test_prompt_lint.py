@@ -15,6 +15,7 @@ from hfvg.prompt_lint import (
     lint_violations,
     load_lint_kit,
 )
+from hfvg.show_profile import write_pin
 from tests.ledger_helpers import insert_line, set_balance
 from tests.lint_helpers import (
     REALTIME,
@@ -167,6 +168,8 @@ def test_per_episode_prompt_kit_lint_section(tmp_path, monkeypatch):
     (tmp_path / "ep77" / "prompt_kit.json").write_text(
         '{"style": "s", "lint": ' + __import__("json").dumps(SYNTHETIC_LINT_KIT) + "}"
     )
+    # a kit's own "lint" rules run for an episode pinned to the legacy adapter (the first series)
+    write_pin("ep77", reason="an episode of the first series", pinned_by="test")
     assert load_lint_kit("ep77").count_template == "Exactly {n} animals in frame"
     assert capture(PromptLintError, load_lint_kit, "ep-missing") is not None
 

@@ -12,6 +12,7 @@ const E2E_USER = 'e2e@test.local';
 const E2E_PASSWORD = 'e2e-test-password';
 const FIXTURES = path.join(__dirname, 'fixtures', 'e2e');
 const EPISODE = 'ep71';
+const API = 'http://localhost:8000';
 
 async function expectMessage(page: Page, re: RegExp) {
   await expect(page.getByTestId('run-message')).toHaveText(re);
@@ -130,6 +131,26 @@ test('full dry-run episode: new episode -> G1 -> per-shot G2 -> clip retry -> ca
   await page.getByTestId('retry-clip-S01').click();
   await expectMessage(page, /^Making the clip for S01 again\.$/);
   await expect(page.getByTestId('shot-S01')).toContainText('clip retries: 1');
+
+  // --- the server default allows one paid clip retry per shot per round; this episode is given two ---
+  await expect(page.getByTestId('shot-S01')).not.toContainText('clip retry running');
+  await expect(page.getByTestId('episode-limits')).toHaveText(
+    'Round cap: $10.00 • Picture redos per shot: 1 • Paid retries per shot per round: 1');
+  await expect(page.getByTestId('episode-own-limits')).toHaveCount(0);
+  await page.getByTestId('clip-reason-S01').fill('still too fast');
+  await page.getByTestId('retry-clip-S01').click();
+  await expectMessage(page, /^Couldn't redo the clip for S01: .*max paid clip retries per shot per round \(1\) reached/);
+  const own = await page.request.post(`${API}/api/budget/${EPISODE}/limits`, {
+    data: { limits: { max_paid_retries_per_shot_per_round: 2 }, reason: 'e2e: this episode may redo a clip twice' },
+  });
+  expect(own.status(), await own.text()).toBe(200);
+  await expect(page.getByTestId('episode-own-limits')).toHaveText(
+    "This episode's own limits: paid retries per shot per round 2 (server 1)");
+  await page.getByTestId('clip-reason-S01').fill('still too fast');
+  await page.getByTestId('retry-clip-S01').click();
+  await expectMessage(page, /^Making the clip for S01 again\.$/);
+  await expect(page.getByTestId('shot-S01')).toContainText('clip retries: 2');
+  await expect(page.getByTestId('audit-trail')).toContainText('Shot S01 clip retry 2');
   await page.getByTestId('final-reject-reason').fill('pacing needs another pass');
   await page.getByTestId('reject-final').click();
   await expectMessage(page, /^Final cut sent back with your notes\.$/);

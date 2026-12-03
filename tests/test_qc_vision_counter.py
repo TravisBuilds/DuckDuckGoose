@@ -4,8 +4,9 @@ call per still or clip window answers for every figure the shot declares (by its
 figures nobody declared. A counter that cannot answer (error, budget refusal, low confidence,
 malformed answer) is NEEDS_REVIEW for that shot: never a pass, never a 500 or an activity retry. A
 reviewer's recorded headcount still wins. The shots here are shots of the first series (main
-characters without cast entries, a host declared by ``duck_present``), which keep working as data;
-shows with a cast library are in tests/test_qc_any_show.py. FakeJudgeClient only: no network, no spend."""
+characters without cast entries, a host declared by ``duck_present``; their episode is pinned to the
+legacy adapter), which keep working as data; shows with a cast library are in tests/test_qc_any_show.py.
+FakeJudgeClient only: no network, no spend."""
 
 from __future__ import annotations
 
@@ -22,7 +23,7 @@ from hfvg.qc.g2_headcount import (
 from hfvg.qc.headcount import set_cast_counter, shot_roster
 from hfvg.qc.judges import DEFAULT_PRICE_IN_USD, DEFAULT_PRICE_OUT_USD, FakeJudgeClient, JudgeService, JudgeUnavailable
 from hfvg.qc.vision_counter import VisionCastCounter
-from tests.lint_helpers import lint_meta
+from tests.lint_helpers import lint_meta, pin_first_series
 from tests.qc_judge_helpers import image, live_episode, locked_character, qc_line, reset_registries
 from tests.test_picture_assembly_round3 import HB, MOVING, make_clip, needs_ffmpeg
 
@@ -50,6 +51,8 @@ async def db(tmp_path, monkeypatch):
     path = await live_episode(tmp_path, monkeypatch, EP)
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setenv("EPISODES_DIR", str(tmp_path / "eps"))
+    (tmp_path / "eps" / EP).mkdir(parents=True)
+    pin_first_series(EP)
     yield path
     reset_registries()
 

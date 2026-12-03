@@ -52,6 +52,8 @@ class RunReport:
     # G-BUD-1: real USD ledger figures (usd_micros) and per-round retry/cap figures
     budget_usd: dict[str, Any] | None = None
     rounds: dict[str, Any] | None = None
+    # the limits the episode ran under, each with its source (BudgetLedger.get_episode_limits)
+    limits: dict[str, Any] | None = None
     
     def to_dict(self) -> dict[str, Any]:
         """Convert to dict for JSON serialization."""
@@ -101,6 +103,8 @@ class RunReport:
             if r.get("rejected_at_g2"):
                 lines.append(f"- Rejected at G2 (no clip): {', '.join(r['rejected_at_g2'])}")
             lines.append("")
+        if self.limits:
+            lines += ["## Limits", *_limit_lines(self.limits), ""]
         lines += [
             "## Shots",
             f"- Total: {self.shots_count}",
@@ -156,6 +160,25 @@ def _usd(micros) -> str:
     return "n/a" if micros is None else f"${micros / 1_000_000:.2f}"
 
 
+_SOURCE = {"episode": "this episode's own setting", "server": "server default",
+           "policy": "gate policy", "default": "default"}
+
+
+def _limit_lines(limits: dict[str, Any]) -> list[str]:
+    out = []
+    for name, limit in (limits.get("limits") or {}).items():
+        line = f"- {name}: {limit.get('value')} ({_SOURCE.get(limit.get('source'), limit.get('source'))}"
+        if limit.get("source") == "episode":
+            line += f"; server default {limit.get('server_default')}"
+        out.append(line + ")")
+    caps = limits.get("line_caps_usd") or {}
+    if caps:
+        out.append("- line caps: " + ", ".join(
+            f"{line} {c.get('value')} ({_SOURCE.get(c.get('source'), c.get('source'))})"
+            for line, c in sorted(caps.items())))
+    return out
+
+
 def create_run_report(
     episode_id: str,
     is_canary: bool,
@@ -170,6 +193,7 @@ def create_run_report(
     error: str | None = None,
     budget_usd: dict[str, Any] | None = None,
     rounds: dict[str, Any] | None = None,
+    limits: dict[str, Any] | None = None,
 ) -> RunReport:
     """
     Create a run report from workflow data.
@@ -221,4 +245,5 @@ def create_run_report(
         error=error,
         budget_usd=budget_usd,
         rounds=rounds,
+        limits=limits,
     )

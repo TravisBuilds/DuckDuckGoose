@@ -11,6 +11,7 @@ from hfvg import gates
 
 REPO = Path(__file__).resolve().parent.parent
 EXAMPLE = REPO / "examples" / "demo" / "HARNESS-GATES.json"
+NEUTRAL_EXAMPLE = REPO / "examples" / "neutral" / "HARNESS-GATES.json"
 
 
 def _policy(path: Path, **changes) -> Path:
@@ -32,7 +33,8 @@ def _clean_env(monkeypatch):
 
 
 def test_examples_fallback_when_nothing_configured():
-    assert gates.load_policy().policy_path.resolve() == EXAMPLE.resolve()
+    assert gates.load_policy().policy_path.resolve() == NEUTRAL_EXAMPLE.resolve()  # the default project's
+    assert gates.load_policy("demo").policy_path.resolve() == EXAMPLE.resolve()
 
 
 def test_hfvg_gate_policy_wins_over_run_dir_and_examples(tmp_path, monkeypatch):
@@ -65,7 +67,13 @@ def test_missing_explicit_policy_never_falls_back(tmp_path, monkeypatch):
 def test_run_policy_is_not_used_for_another_project(tmp_path, monkeypatch):
     explicit = _policy(tmp_path / "explicit.json")
     monkeypatch.setenv("HFVG_GATE_POLICY", str(explicit))
+    assert gates.load_policy("neutral").policy_path == explicit  # the active project, HFVG_PROJECT unset
+    assert gates.load_policy("demo").policy_path.resolve() == EXAMPLE.resolve()
+    with pytest.raises(FileNotFoundError, match="not found"):
+        gates.load_policy("other-project")
+    monkeypatch.setenv("HFVG_PROJECT", "demo")
     assert gates.load_policy("demo").policy_path == explicit
+    assert gates.load_policy("neutral").policy_path.resolve() == NEUTRAL_EXAMPLE.resolve()
     with pytest.raises(FileNotFoundError, match="not found"):
         gates.load_policy("other-project")
 

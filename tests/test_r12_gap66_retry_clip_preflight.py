@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.lint_helpers import SYNTHETIC_LINT_KIT, lint_ok
+from tests.lint_helpers import SYNTHETIC_LINT_KIT, lint_ok, pin_first_series
 from tests.test_continuity_locks import LOCKS
 from tests.test_retry_prompt_preflight import client  # noqa: F401  (fixture)
 
@@ -54,6 +54,7 @@ def kit(tmp_path, monkeypatch):
     (ep / "prompt_kit.json").write_text(json.dumps({"lint": dict(SYNTHETIC_LINT_KIT, continuity_locks=LOCKS)}))
     monkeypatch.setenv("EPISODES_DIR", str(tmp_path / "eps"))
     monkeypatch.delenv("PROMPT_LINT_KIT_PATH", raising=False)
+    pin_first_series("ep77")
     # GAP-65's gates are not under test here
     import api.main as api_main
 

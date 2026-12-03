@@ -309,6 +309,11 @@ async def check_round_budget_activity(episode_id: str, round_id: str, shot_id: s
     # at the 1080p default, 2.5x the price)
     amount = clip_estimate_usd_micros(model, None, duration,
                                       seedance_resolution if model == "seedance" else None)
+    if retry_limit is not None:
+        # GAP-73: the lift is one slot over the limit this episode runs under; the workflow sized it
+        # from its worker's default, which the episode's own limit may exceed
+        own = (await ledger.episode_settings(episode_id)).max_paid_retries_per_shot_per_round
+        retry_limit = max(retry_limit, own + 1)
     try:
         result = await ledger.authorize_round_spend(
             episode_id, round_id, shot_id, hold_key, amount, retry_key=retry_key,

@@ -2,7 +2,7 @@
 
 Parses episode 3-style BEATMAP.md into shot plans for workflow execution. What a character code in
 the Chars column stands for is show data (show profile ``beatmap.character_codes``, hfvg.show_profile;
-None: the legacy adapter's codes).
+None: the neutral default profile, which has no codes).
 """
 
 import re
@@ -10,11 +10,12 @@ from pathlib import Path
 from typing import Any
 
 from hfvg.compat import legacy_show
+from hfvg.show_profile import neutral_profile
 
 
 def _codes(profile) -> tuple[dict, str]:
     if profile is None:
-        return legacy_show.CHARACTER_CODES, legacy_show.ROLE_PREFIX
+        profile = neutral_profile()
     return profile.character_codes, profile.role_prefix
 
 

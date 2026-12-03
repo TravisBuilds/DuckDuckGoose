@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import logging
 import sys
 from datetime import datetime, timedelta, timezone
 
@@ -369,6 +370,117 @@ class TestReconcilerWorkflow:
         assert await _job_status(live_db, "clip-ep99-A02-v1") == "released"
         after = await ledger.get_line_status("ep99", "L4_video")
         assert after["spent"] == before["spent"] and before["reserved"] - after["reserved"] == 672_000
+
+
+class TestJobIdPrefixes:
+    """The smoke test's generation probe (smoke-...) is a job the watchdog and the reconciler settle;
+    a job id they do not know is logged and skipped, never fails the whole pass."""
+
+    SMOKE_DONE, SMOKE_FAILED, UNKNOWN = "smoke-ep99-0a1b2c3d", "smoke-ep99-4e5f6a7b", "mystery-ep99-1"
+
+    def test_job_type_of_knows_the_smoke_probe(self, caplog):
+        from hfvg.activities.reconcile import job_type_of, known_job_type
+
+        assert job_type_of(self.SMOKE_DONE) == "smoke"
+        assert known_job_type(self.SMOKE_DONE, "test") == "smoke"
+        with caplog.at_level(logging.WARNING, logger="hfvg.activities.reconcile"):
+            assert known_job_type(self.UNKNOWN, "test") is None
+        assert self.UNKNOWN in caplog.text and "unknown job id prefix" in caplog.text, caplog.text
+        err = None
+        try:
+            job_type_of(self.UNKNOWN)
+        except ValueError as e:
+            err = e
+        assert err is not None, "job_type_of itself still refuses an unknown prefix"
+
+    @pytest.mark.asyncio
+    async def test_watchdog_routes_a_stalled_smoke_probe_and_skips_an_unknown_job(self, live_db, caplog):
+        from hfvg.activities.reconcile import list_stall_alerts, raise_stall_alerts
+
+        await _submitted(live_db, self.SMOKE_DONE, None, 29_000, line="L2_drafts", pending=False)
+        await _submitted(live_db, self.UNKNOWN, "A01", 50_000, line="L2_drafts", pending=False)
+        await _submitted(live_db, "clip-ep99-A02-v1", "A02", 336_000, pending=False)
+        for job in (self.SMOKE_DONE, self.UNKNOWN, "clip-ep99-A02-v1"):
+            await _set_updated(live_db, job, 600)
+        with caplog.at_level(logging.WARNING, logger="hfvg.activities.reconcile"):
+            try:
+                stalled = await raise_stall_alerts(live_db, 45, route=True)
+            except ValueError as e:
+                stalled = e
+        assert isinstance(stalled, list), f"one unknown job id must not fail the watchdog pass: {stalled!r}"
+        assert {s["job_id"]: s["job_type"] for s in stalled} == {
+            self.SMOKE_DONE: "smoke", "clip-ep99-A02-v1": "clip"}, stalled
+        assert await _job_status(live_db, self.SMOKE_DONE) == "pending_reconcile"
+        assert await _job_status(live_db, "clip-ep99-A02-v1") == "pending_reconcile"
+        assert await _job_status(live_db, self.UNKNOWN) == "reserved", "an unknown job is left as it is"
+        alerts = {a["job_id"]: (a["job_type"], a["status"]) for a in await list_stall_alerts(live_db, "ep99")}
+        assert alerts == {self.SMOKE_DONE: ("smoke", "routed"), "clip-ep99-A02-v1": ("clip", "routed")}, alerts
+        assert f"stall watchdog: skipping job {self.UNKNOWN!r}" in caplog.text, caplog.text
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_job_never_takes_a_place_in_the_work_list(self, live_db):
+        from hfvg.activities.reconcile import get_pending_reconcile_jobs
+
+        await _submitted(live_db, self.UNKNOWN, "A01", 50_000, line="L2_drafts")
+        await _submitted(live_db, "clip-ep99-A02-v1", "A02", 336_000)
+        try:
+            work = await ActivityEnvironment().run(get_pending_reconcile_jobs, 1)
+        except ValueError as e:
+            work = e
+        assert isinstance(work, list), f"one unknown job id must not fail the work list: {work!r}"
+        assert [(j["job_id"], j["job_type"]) for j in work] == [("clip-ep99-A02-v1", "clip")], work
+
+    @pytest.mark.asyncio
+    @pytest.mark.timeout(120)
+    async def test_reconcile_settles_smoke_probes_without_landing_and_skips_an_unknown_job(self, live_db):
+        """A completed smoke probe is committed (never landed: its picture belongs to no shot), a
+        failed one released; the unknown job keeps its hold and the clip in the same pass is settled."""
+        from temporalio.client import WorkflowFailureError
+
+        from hfvg.budget import BudgetLedger
+
+        ledger = BudgetLedger(live_db)
+        await _submitted(live_db, self.SMOKE_DONE, None, 29_000, line="L2_drafts")
+        await _submitted(live_db, self.SMOKE_FAILED, None, 29_000, line="L2_drafts")
+        await _submitted(live_db, self.UNKNOWN, "A01", 50_000, line="L2_drafts")
+        await _submitted(live_db, "clip-ep99-A02-v1", "A02", 336_000)
+        drafts_before = await ledger.get_line_status("ep99", "L2_drafts")
+        async with await WorkflowEnvironment.start_local() as env:
+            async with _reconcile_worker(env):
+                with respx.mock(assert_all_called=False) as router:
+                    _status_route(router, self.SMOKE_DONE,
+                                  {"status": "completed", "images": [{"url": "https://cdn.test/smoke.jpg"}]})
+                    _status_route(router, self.SMOKE_FAILED, {"status": "failed", "error": "probe failed"})
+                    _status_route(router, "clip-ep99-A02-v1",
+                                  {"status": "completed", "video": {"url": "https://cdn.test/a02.mp4"}})
+                    smoke_download = router.get("https://cdn.test/smoke.jpg").mock(
+                        return_value=httpx.Response(200, content=_jpeg()))
+                    router.get("https://cdn.test/a02.mp4").mock(return_value=httpx.Response(200, content=MP4))
+                    try:
+                        result = await _run_pass(env, "reconcile-smoke")
+                    except WorkflowFailureError as e:
+                        result = e
+                    downloads = smoke_download.call_count
+        assert isinstance(result, dict), f"one unknown job id must not fail the reconcile pass: {result!r}"
+        assert (result["total"], result["committed"], result["released"], result["landed"],
+                result["land_failed"], result["errors"]) == (3, 2, 1, 1, 0, []), result
+        assert downloads == 0, "a smoke probe's picture is never landed"
+        committed = {a["job_id"]: (a["job_type"], a["detail"]) for a in await _audits(live_db, "reconcile_committed")}
+        assert committed[self.SMOKE_DONE] == ("smoke", "https://cdn.test/smoke.jpg"), (
+            "polled as the Higgsfield still it is", committed)
+        assert await _job_status(live_db, self.SMOKE_DONE) == "committed"
+        assert await _job_status(live_db, self.SMOKE_FAILED) == "released"
+        assert await _job_status(live_db, self.UNKNOWN) == "pending_reconcile"
+        assert await _job_status(live_db, "clip-ep99-A02-v1") == "committed"
+        drafts = await ledger.get_line_status("ep99", "L2_drafts")
+        assert drafts["spent"] - drafts_before["spent"] == 29_000, (drafts_before, drafts)
+        assert drafts_before["reserved"] - drafts["reserved"] == 58_000, "the unknown job's hold stays"
+        async with aiosqlite.connect(live_db) as db:
+            async with db.execute("SELECT id FROM shots WHERE episode_id = 'ep99' ORDER BY id") as cur:
+                shots = [r[0] for r in await cur.fetchall()]
+            async with db.execute("SELECT job_id FROM late_assets ORDER BY job_id") as cur:
+                late = [r[0] for r in await cur.fetchall()]
+        assert shots == ["ep99-A02"] and late == ["clip-ep99-A02-v1"], (shots, late)
 
 
 class TestLandLateAsset:

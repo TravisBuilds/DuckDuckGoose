@@ -204,11 +204,11 @@ test('cast: a character with a picture, a locked character sheet, in a shot, the
   expect(shots.find((s) => s.shot_id === 'S02')?.cast).toEqual([]);
 
   // --- a new outfit starts from the locked look ---
-  await mara.getByPlaceholder('Name, e.g. Winter coat').fill('Winter coat');
-  await mara.getByPlaceholder('The outfit, e.g. a long green wool coat and red boots').fill('a long green wool coat and red boots');
+  await mara.getByPlaceholder('Name, e.g. Rain jacket').fill('Rain jacket');
+  await mara.getByPlaceholder('The outfit, e.g. a yellow rain jacket and rubber boots').fill('a yellow rain jacket and rubber boots');
   await page.getByTestId('cast-new-outfit-mara').click();
   await expect(message).toHaveText('New outfit added. Make its sheet below.');
-  await expect(mara.getByRole('button', { name: 'Winter coat' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(mara.getByRole('button', { name: 'Rain jacket' })).toHaveAttribute('aria-pressed', 'true');
   await expect(sheet).toHaveAttribute('data-step', 'start');
   await expect(sheet).toContainText('keep the locked look of version 1');
 

@@ -41,6 +41,7 @@ def episode(tmp_path, monkeypatch):
     (ep / "prompt_kit.json").write_text(json.dumps({"lint": lh.SYNTHETIC_LINT_KIT}))
     monkeypatch.setenv("EPISODES_DIR", str(tmp_path / "eps"))
     monkeypatch.delenv("PROMPT_LINT_KIT_PATH", raising=False)
+    lh.pin_first_series("ep77")
     return lint_ok
 
 

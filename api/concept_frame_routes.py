@@ -165,8 +165,7 @@ async def _budget(episode_id: str) -> dict:
     try:
         line = await ledger.get_line_status(episode_id, concept_frames.LINE)
     except ValueError:
-        cap, stop = (await asyncio.to_thread(ledger.target_line_caps_and_stops, episode_id)).get(
-            concept_frames.LINE, (0, 0))
+        cap, stop = (await ledger.line_targets(episode_id)).get(concept_frames.LINE, (0, 0))
         return {"cap_usd_micros": cap, "stop_usd_micros": stop, "spent_usd_micros": 0, "reserved_usd_micros": 0,
                 "available_usd_micros": stop}
     return {"cap_usd_micros": line["budget_cap"], "stop_usd_micros": line["stop_threshold"],

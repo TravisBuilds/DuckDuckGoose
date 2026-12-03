@@ -12,7 +12,9 @@ from PIL import Image
 
 from hfvg import cast_store
 from hfvg.cast_sheets import SHEET_BODIES, SheetPlanError, placeholder_image, plan_jobs
+from hfvg.paths import episode_dir
 from tests.cast_helpers import image_bytes, new_character, upload
+from tests.lint_helpers import pin_first_series
 from tests.test_cast_api import _base, _client, _create, studio  # noqa: F401
 
 LIB = ("episode", "ep88pose")
@@ -195,6 +197,8 @@ def test_every_body_type_has_a_sheet_frame_and_humanoid_is_the_frame_sheets_alwa
 
 
 def test_a_humanoid_sheet_is_planned_exactly_as_before_body_types():
+    episode_dir(LIB[1]).mkdir(parents=True)
+    pin_first_series(LIB[1])  # an episode of the first series: its sheets keep that series' lead
     mara = new_character(LIB, "Mara", description=MARA)
     options = _options(mara)
     assert [(j["prompt"], j["aspect_ratio"], j["body_type"]) for j in options] == [(

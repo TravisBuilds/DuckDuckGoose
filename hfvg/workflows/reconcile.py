@@ -14,7 +14,10 @@ One run:
    instead (same commit/release rules; the image goes to the cast library, not to a shot), live
    mood board pictures (``uboard-...``) by ``reconcile_universe_board_job_activity`` (the picture
    stays with its board request) and first frame options (``cframe-...``) by
-   ``reconcile_concept_frame_job_activity`` (the picture stays with its round).
+   ``reconcile_concept_frame_job_activity`` (the picture stays with its round). The smoke test's
+   generation probe (``smoke-...``) is polled as the Higgsfield still it is and committed or released
+   like one, but never landed: its picture belongs to no shot. A job id the reconciler does not know
+   is logged and skipped by both steps (``known_job_type``); the rest of the pass still runs.
 3. Late assets whose landing failed earlier are re-landed (no re-poll, no second commit).
 
 Schedule: :func:`ensure_reconcile_schedule` creates/updates the Temporal Schedule
@@ -119,8 +122,9 @@ class ReconcilePendingJobsWorkflow:
                             record_reconcile_outcome, args=[job, outcome, "first frame"],
                             start_to_close_timeout=timedelta(seconds=30), retry_policy=quick)
                     continue
+                smoke = job["job_type"] == "smoke"
                 status = await workflow.execute_activity(
-                    poll_job_status, args=[job["job_id"], job["job_type"], job["episode_id"]],
+                    poll_job_status, args=[job["job_id"], "still" if smoke else job["job_type"], job["episode_id"]],
                     start_to_close_timeout=timedelta(seconds=60), retry_policy=quick)
                 state = status["status"]
                 if state == "completed":
@@ -136,7 +140,8 @@ class ReconcilePendingJobsWorkflow:
                     await workflow.execute_activity(
                         record_reconcile_outcome, args=[job, "committed", status.get("output_url") or ""],
                         start_to_close_timeout=timedelta(seconds=30), retry_policy=quick)
-                    await self._land(job, status["output_url"], summary, quick)
+                    if not smoke:  # a smoke probe's picture belongs to no shot
+                        await self._land(job, status["output_url"], summary, quick)
                 elif state in _TERMINAL_FAILURES:
                     reason = f"reconciled {state}: {status.get('error') or ''}".strip()
                     await workflow.execute_activity(

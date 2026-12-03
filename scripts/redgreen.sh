@@ -2676,11 +2676,11 @@ test_mutation 338 "preflight cost estimate" \
     "tests/test_round5_guards.py::test_preflight_reports_offline_cost_estimate" \
     sed -i 's/"cost_estimate": /"cost_estimate_unused": /'
 
-# 339: G-BRAND-1: the policy project comes from HFVG_PROJECT (default demo), not a hardcoded name
+# 339: G-BRAND-1: the policy project comes from HFVG_PROJECT (default neutral), not a hardcoded name
 test_mutation 339 "HFVG_PROJECT read from env" \
     "hfvg/gates.py" \
-    "tests/test_no_brand_content.py::test_hfvg_project_defaults_to_demo_and_is_read_from_env" \
-    sed -i 's/^    active = os.getenv("HFVG_PROJECT", "demo")$/    active = "demo"  # MUTATED: env ignored/'
+    "tests/test_no_brand_content.py::test_hfvg_project_defaults_to_neutral_and_is_read_from_env" \
+    sed -i 's/^    active = os.getenv("HFVG_PROJECT", NEUTRAL_PROJECT)$/    active = NEUTRAL_PROJECT  # MUTATED: env ignored/'
 
 # 340: G-BRAND-1: the denylist matcher is case-insensitive
 test_mutation 340 "brand matcher case-insensitive" \
@@ -4042,7 +4042,7 @@ test_mutation 569 "archived run: rebuild only when the approval is the last run 
     "tests/test_archived_run_state.py::test_rebuilt_from_the_saved_artifacts_when_no_state_was_saved" \
     sed -i 's/^    if any(r\["action"\] in RUN_CHANGING_ACTIONS for r in audit\[approvals\[-1\] + 1:\]):$/    if False:  # MUTATED/'
 
-# 570: the home card reads a purged run's archived state (ep98cle showed "Not started")
+# 570: the home card reads a purged run's archived state (a delivered episode showed "Not started")
 test_mutation 570 "home card: an archived finished run is not 'Not started'" \
     "web/lib/next-step.mjs" \
     "tests/test_web_episode_views.py::test_episode_view_node_tests[next-step.test.mjs]" \
@@ -5578,6 +5578,340 @@ test_mutation 822 "cast entries: an outfit's version is kept" \
     "hfvg/cast_prompt.py" \
     "tests/test_reference_sheets.py::test_cast_entries_parse_an_outfit_only_with_its_keys" \
     sed -i '/^def _parse_wear(/,/^    return wear$/ s/^        wear\["outfit_version"\] = outfit_version$/        pass  # MUTATED/'
+
+# 823: the smoke test's generation probe (smoke-...) has a job type the watchdog and reconciler settle
+test_mutation 823 "reconciler: a smoke probe job has a type" \
+    "hfvg/activities/reconcile.py" \
+    "tests/test_reconciler.py::TestJobIdPrefixes::test_watchdog_routes_a_stalled_smoke_probe_and_skips_an_unknown_job" \
+    sed -i 's/^    if job_id\.startswith("smoke-"):$/    if False:  # MUTATED/'
+
+# 824: a job id with an unknown prefix is logged and skipped, never fails the whole watchdog pass
+test_mutation 824 "stall watchdog: an unknown job id is skipped, the pass goes on" \
+    "hfvg/activities/reconcile.py" \
+    "tests/test_reconciler.py::TestJobIdPrefixes::test_watchdog_routes_a_stalled_smoke_probe_and_skips_an_unknown_job" \
+    sed -i '/^def known_job_type(/,/^        return None$/ s/^        return None$/        raise  # MUTATED/'
+
+# 825: the reconciler's work list skips a job id with an unknown prefix instead of failing
+test_mutation 825 "reconciler: an unknown job id is skipped in the work list" \
+    "hfvg/activities/reconcile.py" \
+    "tests/test_reconciler.py::TestJobIdPrefixes::test_an_unknown_job_never_takes_a_place_in_the_work_list" \
+    sed -i 's/^                job_type = known_job_type(job_id, "reconciler")$/                job_type = job_type_of(job_id)  # MUTATED/'
+
+# 826: a skipped job never takes one of the work list's max_jobs places (no SQL LIMIT before the skip)
+test_mutation 826 "reconciler: a skipped job takes no place in the work list" \
+    "hfvg/activities/reconcile.py" \
+    "tests/test_reconciler.py::TestJobIdPrefixes::test_an_unknown_job_never_takes_a_place_in_the_work_list" \
+    sed -i "s/^            FROM job_ledger WHERE status = 'pending_reconcile' ORDER BY created_at, rowid\$/            FROM job_ledger WHERE status = 'pending_reconcile' ORDER BY created_at, rowid LIMIT 1  -- MUTATED/"
+
+# 827: a reconciled smoke probe is committed but its picture is never landed on a shot
+test_mutation 827 "reconciler: a smoke probe's picture is never landed" \
+    "hfvg/workflows/reconcile.py" \
+    "tests/test_reconciler.py::TestJobIdPrefixes::test_reconcile_settles_smoke_probes_without_landing_and_skips_an_unknown_job" \
+    sed -i 's/^                    if not smoke:  # a smoke probe.s picture belongs to no shot$/                    if True:  # MUTATED/'
+
+# 828: a smoke probe is polled as the Higgsfield still it is (not with the video provider)
+test_mutation 828 "reconciler: a smoke probe is polled as a still" \
+    "hfvg/workflows/reconcile.py" \
+    "tests/test_reconciler.py::TestJobIdPrefixes::test_reconcile_settles_smoke_probes_without_landing_and_skips_an_unknown_job" \
+    sed -i 's/args=\[job\["job_id"\], "still" if smoke else job\["job_type"\], job\["episode_id"\]\]/args=[job["job_id"], job["job_type"], job["episode_id"]]/'
+
+# 829-858: per-episode budget and retry limits (docs/EPISODE-LIMITS.md)
+test_mutation 829 "episode limits: a reservation is held to the episode's own cap and stop" \
+    "hfvg/budget.py" \
+    "tests/test_episode_limits.py::test_the_episode_cap_and_stop_are_the_episodes_own_when_reserving" \
+    sed -i '/^    async def reserve(/,/^    async def commit(/ s/^                _limits, settings = await self\._limits_in(db, episode_id)$/                _limits, settings = None, get_budget_settings()  # MUTATED/'
+
+test_mutation 830 "episode limits: a paid retry is checked against the episode's own round cap and per-shot limit" \
+    "hfvg/budget.py" \
+    "tests/test_episode_limits.py::test_round_caps_and_paid_retries_per_shot_are_the_episodes_own" \
+    sed -i '/^    async def authorize_round_spend(/,/^    async def release_round_hold(/ s/^                _limits, settings = await self\._limits_in(db, episode_id)$/                _limits, settings = None, get_budget_settings()  # MUTATED/'
+
+test_mutation 831 "episode limits: the episode's own limits replace the env defaults" \
+    "hfvg/budget.py" \
+    "tests/test_episode_limits.py::test_one_episodes_own_limits_leave_every_other_episode_on_the_defaults" \
+    sed -i 's/^    return replace(settings, \*\*own)$/    return settings  # MUTATED/'
+
+test_mutation 832 "episode limits: the episode's own line caps win over the gate policy and the defaults" \
+    "hfvg/budget.py" \
+    "tests/test_episode_limits.py::test_one_episodes_own_limits_leave_every_other_episode_on_the_defaults" \
+    sed -i 's/^            caps\.update(limits\.line_caps_usd_micros)$/            pass  # MUTATED/'
+
+test_mutation 833 "episode limits: line caps over the episode stop are refused before the lines exist" \
+    "hfvg/budget.py" \
+    "tests/test_episode_limits.py::test_an_episode_with_no_lines_yet_is_checked_but_has_nothing_to_move" \
+    sed -i 's/^                self\._check_line_total(targets, settings)$/                pass  # MUTATED/'
+
+test_mutation 834 "episode limits: new limits move the episode's existing lines" \
+    "hfvg/budget.py" \
+    "tests/test_episode_limits.py::test_setting_limits_moves_the_existing_lines_and_logs_the_change" \
+    sed -i 's/^                if has_lines:$/                if False:  # MUTATED/'
+
+test_mutation 835 "episode limits: a line holding more than its new stop refuses the whole setting" \
+    "hfvg/budget.py" \
+    "tests/test_episode_limits.py::test_limits_that_the_lines_cannot_take_are_refused_and_nothing_is_written" \
+    sed -i 's/reason=f"episode limits: {reason}", strict=True, dry_run=dry_run)$/reason=f"episode limits: {reason}", strict=False, dry_run=dry_run)  # MUTATED/'
+
+test_mutation 836 "episode limits: a dry run through the API writes nothing" \
+    "api/main.py" \
+    "tests/test_episode_limits.py::test_admins_set_and_everyone_reads_an_episodes_limits" \
+    sed -i 's/^            set_by="admin", dry_run=request\.dry_run)$/            set_by="admin", dry_run=False)  # MUTATED/'
+
+test_mutation 837 "episode limits: a dry run stores no setting" \
+    "hfvg/budget.py" \
+    "tests/test_episode_limits.py::test_dry_run_reports_and_writes_nothing" \
+    sed -i -e 's/^                if not dry_run and changed:$/                if changed:  # MUTATED/' \
+        -e '/^    async def set_episode_limits(/,/^    # ------/ s/^                if dry_run:$/                if False:  # MUTATED/'
+
+test_mutation 838 "episode limits: clearing every limit puts the episode back on the defaults" \
+    "hfvg/episode_limits.py" \
+    "tests/test_episode_limits.py::test_clearing_puts_the_episode_back_on_the_defaults" \
+    sed -i 's/^    if after\.is_empty():$/    if False:  # MUTATED/'
+
+test_mutation 839 "episode limits: an unknown name (such as a server-wide balance rule) is refused" \
+    "hfvg/episode_limits.py" \
+    "tests/test_episode_limits.py::test_settings_are_validated_and_unknown_names_refused" \
+    sed -i 's/^    if unknown:$/    if False:  # MUTATED/'
+
+test_mutation 840 "episode limits: a stop percent of 0 is refused" \
+    "hfvg/episode_limits.py" \
+    "tests/test_episode_limits.py::test_settings_are_validated_and_unknown_names_refused" \
+    sed -i 's/^        return _whole(name, value, 1, 100)$/        return _whole(name, value, 0, 100)  # MUTATED/'
+
+test_mutation 841 "episode limits: the revision reserve is not an episode line cap" \
+    "hfvg/episode_limits.py" \
+    "tests/test_episode_limits.py::test_settings_are_validated_and_unknown_names_refused" \
+    sed -i 's/ or not HIGGSFIELD_LINE_RE\.match(line) or line in reserved_lines:$/ or not HIGGSFIELD_LINE_RE.match(line):  # MUTATED/'
+
+test_mutation 842 "episode limits: a granted recompose clip gets one slot over the episode's own limit" \
+    "hfvg/activities/studio_generation.py" \
+    "tests/test_episode_limits.py::test_a_granted_recompose_clip_gets_one_slot_over_the_episodes_own_limit" \
+    sed -i 's/^        retry_limit = max(retry_limit, own + 1)$/        retry_limit = retry_limit  # MUTATED/'
+
+test_mutation 843 "episode limits: moderation retries count against the episode's own paid retry limit" \
+    "hfvg/activities/moderation_recovery.py" \
+    "tests/test_episode_limits.py::test_moderation_retries_use_the_episodes_own_paid_retry_limit" \
+    sed -i 's/^    settings = await BudgetLedger(request\["db_path"\])\.episode_settings(request\["episode_id"\])$/    settings = __import__("hfvg.budget", fromlist=["get_budget_settings"]).get_budget_settings()  # MUTATED/'
+
+test_mutation 844 "episode limits: preflight checks the line caps against the episode's own cap and stop" \
+    "hfvg/activities/preflight.py" \
+    "tests/test_episode_limits.py::test_preflight_checks_the_episodes_own_line_caps_against_its_own_stop" \
+    sed -i 's/^    settings = await ledger\.episode_settings(episode_id)$/    settings = __import__("hfvg.budget", fromlist=["get_budget_settings"]).get_budget_settings()  # MUTATED/'
+
+test_mutation 845 "episode limits: preflight checks the episode's own line caps" \
+    "hfvg/activities/preflight.py" \
+    "tests/test_episode_limits.py::test_preflight_checks_the_episodes_own_line_caps_against_its_own_stop" \
+    sed -i 's/^    caps\.update(limits\.line_caps_usd_micros if limits else {})$/    pass  # MUTATED/'
+
+test_mutation 846 "run report: the paid retry limit is the episode's (ledger), not the worker's" \
+    "hfvg/activities/run_report.py" \
+    "tests/test_episode_limits.py::test_the_run_report_shows_the_limits_and_where_each_comes_from" \
+    sed -i -e 's/^    rounds = {k: v for k, v in (round_stats or {})\.items() if k != "max_paid_retries_per_shot_per_round"}$/    rounds = dict(figures["rounds"] or {})  # MUTATED/' \
+        -e 's/^    rounds\.update(figures\["rounds"\] or {})$/    rounds.update(round_stats or {})  # MUTATED/'
+
+test_mutation 847 "run report: the limits the episode ran under are in the report" \
+    "hfvg/activities/run_report.py" \
+    "tests/test_episode_limits.py::test_the_run_report_shows_the_limits_and_where_each_comes_from" \
+    sed -i 's/^        limits=figures\["limits"\],$/        limits=None,  # MUTATED/'
+
+test_mutation 848 "run report: an episode's own limit shows the server default next to it" \
+    "hfvg/run_report.py" \
+    "tests/test_episode_limits.py::test_the_run_report_shows_the_limits_and_where_each_comes_from" \
+    sed -i 's/^        if limit\.get("source") == "episode":$/        if False:  # MUTATED/'
+
+test_mutation 849 "retry_shot: the validator applies the episode's own limit sent with the update" \
+    "hfvg/workflows/episode_v2.py" \
+    "tests/test_episode_limits_workflow.py::test_retry_shot_runs_under_the_limit_sent_with_it_and_replays_under_any_server_limit" \
+    sed -i 's/^            shot_id, prompt_append, config\.MAX_SHOT_RETRIES if max_retries is None else max_retries)$/            shot_id, prompt_append, config.MAX_SHOT_RETRIES)  # MUTATED/'
+
+test_mutation 850 "retry_shot: a sent limit that is not a whole number from 0 to 20 is refused" \
+    "hfvg/workflows/episode_v2.py" \
+    "tests/test_episode_limits_workflow.py::test_retry_shot_runs_under_the_limit_sent_with_it_and_replays_under_any_server_limit" \
+    sed -i 's/^        problem = retry_limit_problem(max_retries)$/        problem = None  # MUTATED/'
+
+test_mutation 851 "retry_clip: the validator applies the episode's own limit sent with the update" \
+    "hfvg/workflows/episode_v2.py" \
+    "tests/test_episode_limits_workflow.py::test_retry_clip_runs_under_the_limit_sent_with_it_and_replays_under_any_server_limit" \
+    sed -i 's/^            config\.MAX_PAID_RETRIES_PER_SHOT_PER_ROUND if max_paid_retries is None else max_paid_retries)$/            config.MAX_PAID_RETRIES_PER_SHOT_PER_ROUND)  # MUTATED/'
+
+test_mutation 852 "retry_clip: a recorded clip retry replays whatever the server limit is later" \
+    "hfvg/workflows/episode_v2.py" \
+    "tests/test_episode_limits_workflow.py::test_retry_clip_runs_under_the_limit_sent_with_it_and_replays_under_any_server_limit" \
+    sed -i 's/^        problem = self\._clip_retry_problem(shot_id, reason, duration_s, clip_route)$/        problem = self._clip_retry_problem(shot_id, reason, duration_s, clip_route, config.MAX_PAID_RETRIES_PER_SHOT_PER_ROUND if max_paid_retries is None else max_paid_retries)  # MUTATED/'
+
+test_mutation 853 "API: retry-clip sends the episode's own paid retry limit" \
+    "api/main.py" \
+    "tests/test_episode_limits.py::test_retry_routes_send_the_episodes_own_retry_limit_only_when_it_has_one" \
+    sed -i 's/^    own_limit = await _episode_retry_limit(episode_id, "max_paid_retries_per_shot_per_round")$/    own_limit = None  # MUTATED/'
+
+test_mutation 854 "API: a still retry sends the episode's own shot retry limit" \
+    "api/main.py" \
+    "tests/test_episode_limits.py::test_retry_routes_send_the_episodes_own_retry_limit_only_when_it_has_one" \
+    sed -i 's/^            own_limit = await _episode_retry_limit(episode_id, "max_shot_retries")$/            own_limit = None  # MUTATED/'
+
+test_mutation 855 "CLI: retry-shot sends the episode's own shot retry limit" \
+    "hfvg/cli.py" \
+    "tests/test_episode_limits.py::test_the_cli_retry_sends_the_episodes_own_shot_retry_limit" \
+    sed -i 's/^        own_limit = limits\.max_shot_retries if limits else None$/        own_limit = None  # MUTATED/'
+
+test_mutation 856 "episode limits: round status reports the episode's own round cap and paid retry limit" \
+    "hfvg/budget.py" \
+    "tests/test_episode_limits.py::test_round_caps_and_paid_retries_per_shot_are_the_episodes_own" \
+    sed -i 's/^        settings = await self\.episode_settings(episode_id)$/        settings = get_budget_settings()  # MUTATED/'
+
+test_mutation 857 "episode limits: the budget summary reports the episode's own cap, stop and round cap" \
+    "hfvg/budget.py" \
+    "tests/test_episode_limits.py::test_one_episodes_own_limits_leave_every_other_episode_on_the_defaults" \
+    sed -i '/^    async def get_episode_summary(/,$ s/^            limits, settings = await self\._limits_in(db, episode_id)$/            limits, settings = None, get_budget_settings()  # MUTATED/'
+
+test_mutation 858 "QC judge line: sized with the episode's own stop percent" \
+    "hfvg/qc/judges.py" \
+    "tests/test_episode_limits.py::test_the_qc_judge_line_is_sized_with_the_episodes_stop_percent" \
+    sed -i 's/^        percent = (await ledger\.episode_settings(episode_id))\.stop_percent$/        percent = 80  # MUTATED/'
+
+# 859-882: an episode without a show.json gets the neutral default profile; a pin keeps an episode that
+# started under the legacy adapter on it (docs/SHOW-PROFILE.md)
+test_mutation 859 "show profile: an episode with a prompt kit falls back to the legacy adapter again" \
+    "hfvg/show_profile.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_an_episode_with_only_a_prompt_kit_and_shots_gets_the_neutral_default" \
+    sed -i 's|^    if folder is not None and read_pin(folder) is not None:$|    if folder is not None and (read_pin(folder) is not None or (folder / "prompt_kit.json").is_file()):  # MUTATED|'
+
+test_mutation 860 "show profile: a pin is ignored" \
+    "hfvg/show_profile.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_a_pin_puts_the_episode_on_the_legacy_adapter" \
+    sed -i 's/^    if folder is not None and read_pin(folder) is not None:$/    if False:  # MUTATED/'
+
+test_mutation 861 "show profile: a pin naming another profile is accepted" \
+    "hfvg/show_profile.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_a_pin_that_does_not_validate_raises_never_falls_back[other-profile]" \
+    sed -i 's/^    if data\.get("profile") not in PINNABLE:$/    if False:  # MUTATED/'
+
+test_mutation 862 "show profile: a pin is written next to the episode's own show.json" \
+    "hfvg/show_profile.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_write_pin_refuses_what_it_cannot_pin" \
+    sed -i 's|^    if (folder / PROFILE_FILE)\.is_file():$|    if False:  # MUTATED|'
+
+test_mutation 863 "show profile: a pin without a reason is written" \
+    "hfvg/show_profile.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_write_pin_refuses_what_it_cannot_pin" \
+    sed -i 's/^    if not reason\.strip():$/    if False:  # MUTATED/'
+
+test_mutation 864 "pins migration: episodes that read the env profile are pinned to the adapter" \
+    "hfvg/show_profile.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_the_migration_pins_nothing_when_the_env_profile_was_the_fallback" \
+    sed -i 's/^    return not os\.getenv(PROFILE_PATH_ENV, "")\.strip() and legacy_show\.has_legacy_inputs(folder)$/    return legacy_show.has_legacy_inputs(folder)  # MUTATED/'
+
+test_mutation 865 "pins migration: an episode with its own show.json or a pin is pinned again" \
+    "hfvg/show_profile.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_the_migration_pins_the_episodes_that_started_under_the_adapter_once" \
+    sed -i 's|^    if not folder\.is_dir() or (folder / PROFILE_FILE)\.is_file() or (folder / PIN_FILE)\.is_file():$|    if not folder.is_dir():  # MUTATED|'
+
+test_mutation 866 "pins migration: runs again at every start" \
+    "hfvg/migrations.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_the_migration_pins_the_episodes_that_started_under_the_adapter_once" \
+    sed -i 's/^    if conn\.execute("SELECT 1 FROM schema_migrations WHERE version = ?", (SHOW_PROFILE_PINS_MIGRATION,))\.fetchone():$/    if False:  # MUTATED/'
+
+test_mutation 867 "pins migration: a pin that cannot be written is skipped and the migration recorded" \
+    "hfvg/migrations.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_a_pin_that_cannot_be_written_leaves_the_migration_to_run_again" \
+    sed -i 's/^        \(write_pin(episode_id, reason=SHOW_PROFILE_PIN_REASON, .*\)$/        with __import__("contextlib").suppress(OSError): \1  # MUTATED/'
+
+test_mutation 868 "API start: the pins migration is not run" \
+    "hfvg/migrations.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_the_api_start_migrations_pin_the_started_episodes" \
+    sed -i 's/^    await migrate_show_profile_pins(db_path)$/    pass  # MUTATED/'
+
+test_mutation 869 "worker: the pins migration is not run before it connects" \
+    "hfvg/worker.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_the_worker_pins_the_started_episodes_before_it_connects" \
+    sed -i 's/^    await migrate_show_profile_pins(config\.database_path())$/    pass  # MUTATED/'
+
+test_mutation 870 "prompt lint: an episode without a show profile or pin compiles its kit as before" \
+    "hfvg/prompt_lint.py" \
+    "tests/test_default_prompt_lint.py::test_explicit_default_profile" \
+    sed -i 's/^    if not pinned and not override:$/    if False:  # MUTATED/'
+
+test_mutation 871 "prompt lint: a kit's own lint object is dropped, not refused, without a show profile" \
+    "hfvg/prompt_lint.py" \
+    "tests/test_default_prompt_lint.py::test_a_lint_object_is_refused_for_an_episode_without_a_show_profile[rules]" \
+    sed -i -e 's/^    if isinstance(data\.get("lint"), dict):$/    if False:  # MUTATED/' \
+        -e 's/^    if data\.get("lint", DEFAULT_LINT_PROFILE) != DEFAULT_LINT_PROFILE:$/    if isinstance(data.get("lint"), str) and data["lint"] != DEFAULT_LINT_PROFILE:  # MUTATED/'
+
+test_mutation 872 "prompt lint: any lint value gets the neutral lint without a show profile" \
+    "hfvg/prompt_lint.py" \
+    "tests/test_default_prompt_lint.py::test_any_other_lint_value_fails_closed_without_a_show_profile[strict]" \
+    sed -i 's/^    if data\.get("lint", DEFAULT_LINT_PROFILE) != DEFAULT_LINT_PROFILE:$/    if False:  # MUTATED/'
+
+test_mutation 873 "prompt lint: the neutral lint drops the kit's continuity locks" \
+    "hfvg/prompt_lint.py" \
+    "tests/test_default_prompt_lint.py::test_default_profile_applies_the_kits_top_level_continuity_locks" \
+    sed -i 's/^    return neutral_lint_kit(data\.get("continuity_locks")), notice$/    return neutral_lint_kit(), notice  # MUTATED/'
+
+test_mutation 874 "shot data: shots read without a profile carry the first series' flags again" \
+    "hfvg/shot_data.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_the_readers_without_a_profile_get_the_neutral_default" \
+    sed -i 's/^    profile = profile if profile is not None else neutral_profile()$/    profile = profile if profile is not None else __import__("hfvg.compat.legacy_show", fromlist=["series_profile"]).series_profile()  # MUTATED/'
+
+test_mutation 875 "beatmap parser: rows read without a profile get the first series' codes again" \
+    "hfvg/episode_parser.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_the_readers_without_a_profile_get_the_neutral_default" \
+    sed -i 's/^        profile = neutral_profile()$/        return legacy_show.CHARACTER_CODES, legacy_show.ROLE_PREFIX  # MUTATED/'
+
+test_mutation 876 "moderation lint: no episode means the first series' profile again" \
+    "hfvg/moderation_lint.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_the_readers_without_a_profile_get_the_neutral_default" \
+    sed -i 's/^    return neutral_profile()$/    return legacy_show.series_profile()  # MUTATED/'
+
+test_mutation 877 "headcount: no episode registers the first series' flag figures again" \
+    "hfvg/qc/headcount.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_the_readers_without_a_profile_get_the_neutral_default" \
+    sed -i 's/ if episode_id else neutral_profile())$/ if episode_id else __import__("hfvg.compat.legacy_show", fromlist=["series_profile"]).series_profile())  # MUTATED/'
+
+test_mutation 878 "prompt validation: ambient motion without a profile uses the first series' suggestions again" \
+    "hfvg/qc/prompt_validation.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_the_readers_without_a_profile_get_the_neutral_default" \
+    sed -i 's/^        profile = neutral_profile()$/        profile = __import__("hfvg.compat.legacy_show", fromlist=["series_profile"]).series_profile()  # MUTATED/'
+
+test_mutation 879 "edit plan: reused clips without a profile carry the first series' flags again" \
+    "hfvg/edit_plan.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_the_readers_without_a_profile_get_the_neutral_default" \
+    sed -i 's/^    profile = profile if profile is not None else neutral_profile()$/    profile = profile if profile is not None else __import__("hfvg.compat.legacy_show", fromlist=["series_profile"]).series_profile()  # MUTATED/'
+
+test_mutation 880 "CLI: pin-started writes the pins without --apply" \
+    "hfvg/cli.py" \
+    "tests/test_show_profile_neutral_fallback.py::test_the_cli_previews_the_pins_without_writing_then_applies_them" \
+    sed -i 's/^    if apply_now:$/    if True:  # MUTATED/'
+
+test_mutation 881 "API: the show profile leaves out the episode's pin" \
+    "api/main.py" \
+    "tests/test_show_profile_all_human.py::test_members_read_the_show_profile_an_episode_gets" \
+    sed -i 's/ \*\*profile\.summary(), "pin": pin,$/ **profile.summary(), "pin": None,  # MUTATED/'
+
+test_mutation 882 "parse_beatmap_activity: a pinned episode's beatmap is parsed with the neutral default" \
+    "hfvg/activities/workflow_support.py" \
+    "tests/test_show_profile_pin_replay.py::test_the_migration_pins_a_started_run_so_its_next_parse_matches_the_history[open_run_heartbeat_timeout.json]" \
+    sed -i 's/^    profile = episode_profile(episode_id) if episode_id else None$/    profile = None  # MUTATED/'
+
+# 883-885: the default gate policy project is the neutral one (docs/GATE-POLICY.md)
+test_mutation 883 "gate policy: a policy the deployment names for the neutral project is reported as the neutral one" \
+    "hfvg/show_profile.py" \
+    "tests/test_gate_policy_neutral.py::test_a_policy_the_deployment_names_for_the_default_project_is_reported_as_the_deployments" \
+    sed -i 's/^        origin = "deployment"  # the deployment names the policy of the neutral project, the active one$/        pass  # MUTATED/'
+
+test_mutation 884 "gate policy: the default project is the first series' demo again" \
+    "hfvg/gates.py" \
+    "tests/test_gate_policy_neutral.py::test_the_default_project_is_the_neutral_one" \
+    sed -i 's/^    active = os\.getenv("HFVG_PROJECT", NEUTRAL_PROJECT)$/    active = os.getenv("HFVG_PROJECT", "demo")  # MUTATED/'
+
+test_mutation 885 "gate policy: the budget getters read the first series' episode when none is named" \
+    "hfvg/gates.py" \
+    "tests/test_gate_policy_neutral.py::test_the_budget_getters_name_no_default_episode" \
+    sed -i 's/^    def get_budget(self, episode: str) -> dict\[str, Any\]:$/    def get_budget(self, episode: str = "ep04") -> dict[str, Any]:  # MUTATED/'
+
+# 886: the replay an operator runs before a worker deploy (docs/SHOW-PROFILE.md, Pins)
+test_mutation 886 "replay_histories: a history that does not replay still exits 0" \
+    "scripts/replay_histories.py" \
+    "tests/test_replay_histories_script.py::test_a_history_that_does_not_replay_fails_the_check" \
+    sed -i 's/^    return 1 if failed else 0$/    return 0  # MUTATED/'
 
 # Print final summary (no `set -e` exit here: the results file and the clean-tree check must run)
 if print_summary; then exit_code=0; else exit_code=1; fi

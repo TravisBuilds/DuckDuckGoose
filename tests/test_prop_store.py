@@ -49,9 +49,9 @@ async def test_migration_up_on_an_existing_studio_db(tmp_path):
     from hfvg.budget import BudgetLedger
     from hfvg.migrations import (
         CAST_LIBRARY_MIGRATION, CAST_SHEET_POSE_MIGRATION, CAST_SHEET_REOPEN_MIGRATION, CONCEPT_FRAMES_MIGRATION,
-        KEPT_STARTS_MIGRATION, PROPS_LIBRARY_MIGRATION, REFERENCE_SHEETS_MIGRATION, UNIVERSE_BOARD_MIGRATION,
-        UNIVERSE_MIGRATION, UNIVERSE_STORY_MIGRATION, apply_props_library_sync, migrate_cast_library,
-        run_all_migrations)
+        KEPT_STARTS_MIGRATION, PROPS_LIBRARY_MIGRATION, REFERENCE_SHEETS_MIGRATION, SHOW_PROFILE_PINS_MIGRATION,
+        UNIVERSE_BOARD_MIGRATION, UNIVERSE_MIGRATION, UNIVERSE_STORY_MIGRATION, apply_props_library_sync,
+        migrate_cast_library, run_all_migrations)
     from hfvg.studio_db import create_episode, init_studio_db
     from hfvg.users import UserManager
 
@@ -94,7 +94,7 @@ async def test_migration_up_on_an_existing_studio_db(tmp_path):
         assert versions == sorted([CAST_LIBRARY_MIGRATION, PROPS_LIBRARY_MIGRATION, UNIVERSE_MIGRATION,
                                    UNIVERSE_BOARD_MIGRATION, UNIVERSE_STORY_MIGRATION, CONCEPT_FRAMES_MIGRATION,
                                    KEPT_STARTS_MIGRATION, CAST_SHEET_POSE_MIGRATION, CAST_SHEET_REOPEN_MIGRATION,
-                                   REFERENCE_SHEETS_MIGRATION])
+                                   REFERENCE_SHEETS_MIGRATION, SHOW_PROFILE_PINS_MIGRATION])
         assert apply_props_library_sync(conn) is False
 
 

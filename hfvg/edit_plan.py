@@ -69,9 +69,10 @@ def parse_dissolves(raw: dict[str, Any] | None) -> list[tuple[str, str, float]]:
 
 def reuse_shot_meta(shot: dict[str, Any], profile=None) -> dict[str, Any]:
     """The QC meta of a reused clip: its count, the flags that declare extra figures to the headcount
-    (show profile ``flag_figures``; None: the legacy adapter's), its characters and constraints."""
-    from hfvg.compat import legacy_show
-    profile = profile if profile is not None else legacy_show.series_profile()
+    (show profile ``flag_figures``; None: the neutral default profile, which has none), its characters
+    and constraints."""
+    from hfvg.show_profile import neutral_profile
+    profile = profile if profile is not None else neutral_profile()
     top: dict[str, Any] = {}
     flags: dict[str, Any] = {}
     for figure in profile.flag_figures:
@@ -91,7 +92,7 @@ def reuse_shot_meta(shot: dict[str, Any], profile=None) -> dict[str, Any]:
 
 def edit_plan_from_spec(spec: dict[str, Any], profile=None) -> dict[str, Any]:
     """Build the edit plan (order, reuse clips, dissolves) from a full Studio shots.json. ``profile``:
-    the show profile whose flags the reused clips' QC meta carries (None: the legacy adapter's)."""
+    the show profile whose flags the reused clips' QC meta carries (None: the neutral default profile's)."""
     shots = spec.get("shots") or []
     order = [s["id"] for s in shots]
     if len(set(order)) != len(order):

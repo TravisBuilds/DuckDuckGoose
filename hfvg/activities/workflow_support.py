@@ -39,7 +39,7 @@ async def load_gate_policy_activity(project: str | None = None) -> dict:
     Load gate policy from filesystem (activity for workflow).
     
     Args:
-        project: Project name. If None, reads from HFVG_PROJECT env var (default: 'demo')
+        project: Project name. If None, reads from HFVG_PROJECT env var (default: 'neutral')
     
     Returns:
         Policy data as dict (serializable)
@@ -90,7 +90,7 @@ async def parse_beatmap_activity(
 
 
 def _parse_and_plan(beatmap_path: str | None, episode_id: str | None, require_shot_data: bool) -> dict:
-    # the beatmap's character codes are the episode's show data (no episode: the legacy codes)
+    # the beatmap's character codes are the episode's show data (no episode: the neutral default's, none)
     profile = episode_profile(episode_id) if episode_id else None
     if beatmap_path:
         shots = _parse_beatmap(beatmap_path, profile)
